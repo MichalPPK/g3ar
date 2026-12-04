@@ -1,0 +1,13 @@
+# DJI libs and built deps (tools/fetch_deps.ps1): never commit DJI binaries
+/deps/
+**/out/
+/g3arapp/assets/
+*.keystore
+*.apk
+*.idsig
+*.so
+*.bin
+# flight logs and recordings stay local (GPS positions)
+/g3ar/flights/
+/g3ar/recordings/
+__pycache__/
