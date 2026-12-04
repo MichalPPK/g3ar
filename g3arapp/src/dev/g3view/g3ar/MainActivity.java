@@ -1,0 +1,293 @@
+package dev.g3view.g3ar;
+
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/**
+ * G3AR: AR sky gates over the DJI Goggles 3's live feed, run from the Thor's main screen (one screen;
+ * the Thor's second screen is left alone). "Start AR" roots the goggles if they are stock, sets SELinux
+ * permissive (verified kernels only), pushes g3ar from this APK and starts it. Buttons talk to the
+ * running g3ar; the map shows the course, the drone and the bugs from the goggles' status.txt.
+ * No USB auto-launch filter on purpose: the goggles' attach stays with whatever app Rob opens.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "G3AR";
+    static final String ACTION_PERM = "dev.g3view.g3ar.USB_PERMISSION";
+    static final int AR_SECS = 600;
+
+    private UsbManager usb;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private TextView state, logView;
+    private SpotterView map;
+    private volatile boolean alive, busy, startAfterPermission;
+    private volatile String lastLog = "";
+
+    // one adb connection, shared by the poller and the buttons
+    private final Object adbLock = new Object();
+    private AdbUsb adb;
+    private UsbDeviceConnection conn;
+
+    private final BroadcastReceiver usbRx = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            if (ACTION_PERM.equals(i.getAction())) {
+                boolean ok = i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+                log("USB permission " + (ok ? "granted" : "denied"));
+                if (ok && startAfterPermission) { startAfterPermission = false; startAr(); }
+            } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(i.getAction())) {
+                closeAdb();
+            }
+        }
+    };
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        usb = (UsbManager) getSystemService(USB_SERVICE);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(Color.rgb(12, 16, 20));
+
+        state = new TextView(this);
+        state.setTextSize(20);
+        state.setTextColor(Color.WHITE);
+        state.setPadding(24, 12, 24, 12);
+        state.setText("G3AR");
+        col.addView(state);
+
+        LinearLayout top = new LinearLayout(this);
+        top.addView(button("Start AR", Color.rgb(0, 140, 60), v -> startAr()), new LinearLayout.LayoutParams(0, 170, 2f));
+        top.addView(button("Stop AR", Color.rgb(170, 40, 40), v -> run("kill $(pidof g3ar) 2>/dev/null; echo stop sent")),
+                new LinearLayout.LayoutParams(0, 170, 1f));
+        col.addView(top);
+
+        String g = Goggles.DIR + "/g3ar cmd ";
+        String[][] cmds = {{"Drop HERE", g + "drop 0"}, {"Drop 15 m", g + "drop 15"}, {"Clear gates", g + "clear"},
+                {"Bugs!", g + "bugs"}, {"Reset lap", g + "race"}};
+        LinearLayout row = new LinearLayout(this);
+        for (String[] c : cmds) {
+            final String cmd = c[1];
+            row.addView(button(c[0], Color.rgb(40, 60, 80), v -> run(cmd)), new LinearLayout.LayoutParams(0, 150, 1f));
+        }
+        Button logB = button("Log", Color.rgb(40, 40, 40), v -> toggleLog());
+        row.addView(logB, new LinearLayout.LayoutParams(0, 150, 0.6f));
+        col.addView(row);
+
+        FrameLayout body = new FrameLayout(this);
+        map = new SpotterView(this);
+        body.addView(map, new FrameLayout.LayoutParams(-1, -1));
+        logView = new TextView(this);
+        logView.setTypeface(Typeface.MONOSPACE);
+        logView.setTextSize(12);
+        logView.setTextColor(Color.rgb(200, 220, 200));
+        logView.setBackgroundColor(Color.argb(220, 0, 0, 0));
+        logView.setPadding(16, 8, 16, 8);
+        logView.setGravity(android.view.Gravity.BOTTOM);
+        logView.setVisibility(View.GONE);
+        body.addView(logView, new FrameLayout.LayoutParams(-1, -1));
+        col.addView(body, new LinearLayout.LayoutParams(-1, 0, 1f));
+        setContentView(col);
+
+        IntentFilter f = new IntentFilter(ACTION_PERM);
+        f.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        registerReceiver(usbRx, f, Context.RECEIVER_NOT_EXPORTED);
+    }
+
+    private Button button(String text, int color, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(18);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setBackgroundColor(color);
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, 150, 1f);
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        alive = true;
+        new Thread(this::pollLoop, "g3ar-poll").start();
+    }
+
+    @Override protected void onPause() {
+        alive = false; // the poller lets go of the goggles' adb, so Asymmetric's link can have it
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        alive = false;
+        unregisterReceiver(usbRx);
+        closeAdb();
+        super.onDestroy();
+    }
+
+    // ---------------------------------------------------------------- goggles connection
+
+    private enum Usb { NONE, NO_PERMISSION, STOCK, ADB }
+
+    private Usb usbState() {
+        UsbDevice d = Goggles.find(usb);
+        if (d == null) return Usb.NONE;
+        if (!usb.hasPermission(d)) return Usb.NO_PERMISSION;
+        return AdbUsb.findAdbInterface(d) == null ? Usb.STOCK : Usb.ADB;
+    }
+
+    /** Run a shell command on the shared connection, opening it if needed. */
+    private String sh(String cmd, int timeoutMs) throws Exception {
+        synchronized (adbLock) {
+            if (adb == null) {
+                UsbDevice d = Goggles.find(usb);
+                if (d == null || !usb.hasPermission(d) || AdbUsb.findAdbInterface(d) == null)
+                    throw new java.io.IOException("goggles not ready");
+                conn = usb.openDevice(d);
+                if (conn == null) throw new java.io.IOException("openDevice failed");
+                adb = new AdbUsb(conn, AdbUsb.findAdbInterface(d));
+                try { adb.connect(); } catch (Exception e) { closeAdb(); throw e; }
+            }
+            try { return adb.shell(cmd, timeoutMs); }
+            catch (Exception e) { closeAdb(); throw e; }
+        }
+    }
+
+    private void closeAdb() {
+        synchronized (adbLock) {
+            if (adb != null) adb.close();
+            if (conn != null) conn.close();
+            adb = null;
+            conn = null;
+        }
+    }
+
+    /** Twice a second: goggles state for the status line, status.txt for the map. */
+    private void pollLoop() {
+        while (alive) {
+            String line, status = "";
+            int color = Color.WHITE;
+            switch (usbState()) {
+                case NONE: line = "Goggles not found: plug them into the Thor and turn them on"; color = Color.LTGRAY; break;
+                case NO_PERMISSION: line = "Goggles found: tap Start AR (allow USB access)"; break;
+                case STOCK: line = "Goggles in stock mode: Start AR roots them first"; break;
+                default:
+                    try {
+                        String out = sh("pidof g3ar >/dev/null && echo RUN || echo IDLE; cat /sys/fs/selinux/enforce; "
+                                + "cat " + Goggles.DIR + "/status.txt 2>/dev/null", 3000);
+                        String[] parts = out.split("\n", 3);
+                        boolean running = parts[0].trim().equals("RUN");
+                        status = parts.length > 2 ? parts[2] : "";
+                        if (running) { line = "AR running"; color = Color.rgb(0, 255, 100); }
+                        else line = "Goggles rooted" + ("0".equals(parts.length > 1 ? parts[1].trim() : "") ? ", SELinux permissive" : "")
+                                + ": AR stopped";
+                    } catch (Exception e) {
+                        line = "Goggles: " + e.getMessage();
+                    }
+            }
+            if (busy) { line = "Working: " + lastLog; color = Color.YELLOW; }
+            final String l = line;
+            final int c = color;
+            ui.post(() -> { state.setText(l); state.setTextColor(c); });
+            map.setStatus(status, status.trim().isEmpty() ? "AR is not running" : "");
+            try { Thread.sleep(500); } catch (InterruptedException ignored) { }
+        }
+        closeAdb();
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    private void startAr() {
+        if (busy) { log("already working"); return; }
+        UsbDevice d = Goggles.find(usb);
+        if (d == null) { log("Goggles not found on USB"); return; }
+        if (!usb.hasPermission(d)) { askPermission(d, true); return; }
+        busy = true;
+        new Thread(() -> {
+            try {
+                UsbDevice g = d;
+                if (AdbUsb.findAdbInterface(g) == null) {
+                    log("1/4 root: goggles are stock, sending the root command");
+                    closeAdb();
+                    if (!Goggles.sendRoot(usb, g, this::log)) return;
+                    g = null;
+                    for (int i = 0; i < 40 && g == null; i++) { // wait for them to come back with adb
+                        Thread.sleep(500);
+                        UsbDevice n = Goggles.find(usb);
+                        if (n != null && AdbUsb.findAdbInterface(n) != null) g = n;
+                    }
+                    if (g == null) { log("goggles did not come back with adb within 20 s"); return; }
+                    if (!usb.hasPermission(g)) { askPermission(g, true); return; }
+                    log("goggles back in root adb mode");
+                } else {
+                    log("1/4 root: already rooted");
+                }
+                String owner = sh("for p in g3view g3st3d g3ar; do [ -n \"$(pidof $p)\" ] && echo $p; done", 5000).trim();
+                if (!owner.isEmpty()) {
+                    log("not starting: " + owner + " has the goggles display" + (owner.contains("g3ar") ? " (AR already running)" : ""));
+                    return;
+                }
+                log("2/4 SELinux");
+                boolean ok;
+                synchronized (adbLock) { sh("true", 3000); ok = Goggles.selinuxPermissive(adb, this::log); }
+                if (!ok) return;
+                log("3/4 deploy");
+                synchronized (adbLock) { Goggles.deploy(adb, getAssets(), this::log); }
+                log("4/4 start");
+                synchronized (adbLock) { Goggles.start(adb, AR_SECS, this::log); }
+            } catch (Exception e) {
+                log("ERROR: " + e);
+                closeAdb();
+            } finally {
+                busy = false;
+            }
+        }, "g3ar-start").start();
+    }
+
+    private void askPermission(UsbDevice d, boolean thenStart) {
+        startAfterPermission = thenStart;
+        Intent pi = new Intent(ACTION_PERM).setPackage(getPackageName());
+        usb.requestPermission(d, PendingIntent.getBroadcast(this, 0, pi, PendingIntent.FLAG_MUTABLE));
+        log("Allow USB access on the Thor's dialog");
+    }
+
+    private void run(String cmd) {
+        if (usbState() != Usb.ADB) { log("goggles not ready (not rooted or not connected)"); return; }
+        new Thread(() -> {
+            try { String o = sh(cmd, 15000).trim(); log(o.isEmpty() ? "ok" : o); }
+            catch (Exception e) { log("ERROR: " + e.getMessage()); }
+        }, "g3ar-cmd").start();
+    }
+
+    private void toggleLog() {
+        logView.setVisibility(logView.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+    }
+
+    private void log(String s) {
+        Log.i(TAG, s);
+        ui.post(() -> {
+            logView.append(s + "\n");
+            CharSequence t = logView.getText();
+            if (t.length() > 6000) logView.setText(t.subSequence(t.length() - 4000, t.length()));
+        });
+        lastLog = s;
+    }
+}
