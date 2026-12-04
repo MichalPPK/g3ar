@@ -215,7 +215,7 @@ void core_fc(double t, double lat, double lon, const int16_t v[7]) {
             ned(old->lat, old->lon, old->h, on);
             float gn = (gp[0] - on[0]) / (float)(t - old->t), ge = (gp[1] - on[1]) / (float)(t - old->t);
             float gs = sqrtf(gn * gn + ge * ge), fs = sqrtf(f->vn * f->vn + f->ve * f->ve);
-            if (gs > 2 && fs > 2) {
+            if (gs > 2 && fs > 2 && gs < 2 * fs + 3) { /* skip GPS jumps */
                 g_vchk_sum += (gn * f->vn + ge * f->ve) / (gs * fs);
                 if (++g_vchk_n == 30) {
                     float m = g_vchk_sum / g_vchk_n;

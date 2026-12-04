@@ -3,7 +3,7 @@
  * core on the PC: gates, passes, laps, ghost and centipede run exactly as in the goggles, at 50 frames
  * a second. Prints the core's log; --shot saves frames as PPM for looking at.
  *
- *   g3ar_replay flight.g3r [--course file] [--shot t1,t2,...] [--out dir] [--delay ms]
+ *   g3ar_replay flight.g3r [--course file] [--shot t1,t2,...] [--out dir] [--delay ms] [--status file]
  *
  * The course file starts empty (gates come from the recording's g0 lines and its drops); the default
  * is replay_course.txt next to the output. Build: tools/build_replay.ps1 (clang-cl).
@@ -50,6 +50,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--out")) out = argv[i + 1];
         else if (!strcmp(argv[i], "--course")) course = argv[i + 1];
         else if (!strcmp(argv[i], "--delay")) delay = atof(argv[i + 1]) / 1000;
+        else if (!strcmp(argv[i], "--status")) g_status_path = argv[i + 1];
         else if (!strcmp(argv[i], "--shot"))
             for (char *p = strtok(argv[i + 1], ","); p && nshot < 64; p = strtok(0, ",")) shots[nshot++] = atof(p);
     }
@@ -83,7 +84,11 @@ int main(int argc, char **argv) {
     while (!done) {
         if (!fgets(ev, sizeof(ev), in)) { done = 1; te = tf + 1; }
         else if (ev[0] == '#' || ev[0] == '\n') continue;
-        else if (sscanf(ev, "%*s %lf", &te) != 1) continue;
+        else if (!strncmp(ev, "g0 ", 3)) { /* a gate, no time: add it now */
+            float n, e, h, hd;
+            if (sscanf(ev, "g0 %f %f %f %f", &n, &e, &h, &hd) == 4) core_add_gate_ned(n, e, h, hd);
+            continue;
+        } else if (sscanf(ev, "%*s %lf", &te) != 1) continue;
         if (!have) { tf = te; have = 1; }
         while (tf + 0.02 <= te) {
             tf += 0.02;
@@ -96,7 +101,7 @@ int main(int argc, char **argv) {
                 printf("  [shot %s]\n", sp);
                 ishot++;
             }
-            if (tf - last_log >= 2.0) { printf("t %6.1f ", tf); core_log(tf, 50); last_log = tf; }
+            if (tf - last_log >= 2.0) { printf("t %6.1f ", tf); core_log(tf, 50); core_status(tf); last_log = tf; }
         }
         if (done) break;
         char tag[8];
