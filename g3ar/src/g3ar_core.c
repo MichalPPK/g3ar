@@ -73,7 +73,7 @@ static fsample g_fs[NS];
 static int g_qn, g_qhead, g_fn, g_fhead;
 static int g_have_origin, g_bench, g_posfilter = 1;
 static int g_btn_down, g_btn_drop;
-static double g_btn_t;
+static double g_btn_t, g_btn_tap; /* press start; time of the last short tap (-1: none) */
 static double g_lat0, g_lon0, g_coslat0 = 1;
 static int g_have_off, g_been_air;
 static float g_yaw_off;
@@ -173,7 +173,12 @@ void core_gimbal(double t, const float q[4]) {
 
 void core_button(double t, int down) {
     if (down && !g_btn_down) g_btn_t = t;
-    if (!down && g_btn_down && t - g_btn_t < 0.8) g_btn_drop = 1;
+    /* a drop needs a DOUBLE tap (two short presses within 0.8 s): the record button sets the same bit,
+       and a single record press dropped a stray gate on 2026-12-04 */
+    if (!down && g_btn_down && t - g_btn_t < 0.8) {
+        if (g_btn_tap > 0 && t - g_btn_tap < 0.8) g_btn_drop = 1, g_btn_tap = -1;
+        else g_btn_tap = t;
+    }
     if (down != g_btn_down && g_rec) fprintf(g_rec, "B %.3f %d\n", t - g_rec_t0, down);
     g_btn_down = down;
 }

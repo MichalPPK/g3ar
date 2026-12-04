@@ -38,7 +38,14 @@ def step(n, e, h, hdg):
     emit(vn, ve, vd)
 
 
-def press():
+def press():  # a double tap drops a gate (a single tap, like the record button, must not)
+    lines.append("B %.3f 1" % (t + 0.01))
+    lines.append("B %.3f 0" % (t + 0.15))
+    lines.append("B %.3f 1" % (t + 0.35))
+    lines.append("B %.3f 0" % (t + 0.5))
+
+
+def single_tap():
     lines.append("B %.3f 1" % (t + 0.01))
     lines.append("B %.3f 0" % (t + 0.2))
 
@@ -83,6 +90,7 @@ climb(10, 4)
 circle_lap(6, drops=(0.0, 1 / 3, 2 / 3))  # lap 1: drop gates 1, 2, 3
 for sp in (6, 7.5, 9):                    # laps: 6 m/s, then faster (two new bests)
     circle_lap(sp)
+    single_tap()                          # a record press each lap: must not drop a gate
 circle_lap(6)                             # one slower lap: not a best
 lines.append("M %.3f race" % (t + 0.01))
 hover(2)
