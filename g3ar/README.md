@@ -117,6 +117,32 @@ Goggles on the Thor's USB (instead of the laptop), Thor in a pocket. G3Link's se
 
 Still to do: gate pass detection and lap times, and the centipede.
 
+## Game layer (built 2026-12-04, replay-tested on the PC, not flown yet)
+The logic and drawing moved into `src/g3ar_core.c` (no DJI libraries); `src/g3ar.c` is the goggles
+side (display plane, sockets, buzzer, recorder). The same core runs on the PC in `tools/g3ar_replay`.
+- **Flight recorder:** every run writes `flights/<date>-<time>.g3r` on the goggles: gimbal quaternion,
+  FC fixes as metres from the first fix (never coordinates), button presses, commands, passes, laps and
+  bug kills. Pull one with `adb pull /data/local/tmp/g3ar/flights/...` and replay it:
+  `tools\out\g3ar_replay.exe flight.g3r --shot 30,60` (PPM frames over grey; build with
+  `toolsuild_replay.ps1`). `tools\synth_flight.py` makes a test flight: 3 dropped gates, 4 laps,
+  the centipede.
+- **Passes and laps:** a pass is the drone crossing a gate's plane inside the square plus 1.5 m (GPS
+  error), in order. Gate 1 starts the lap; back through gate 1 after the others ends it. A short
+  chirp per gate, two at the end of a lap, three for a best lap. The best lap and its path go to
+  `course.txt.best` (metres from gate 1); dropping or clearing gates forgets them. `G3AR_BEEPS=0` mutes.
+- **HUD:** a 5x7 font: lap time and best at the top, next gate and its distance, bugs left, and the
+  height in feet on the right (red over 180 ft).
+- **Next gate:** bright and thick with its number above; the one after is medium, the rest dim. An
+  arrow at the screen edge points to the next gate when it is out of view.
+- **Ghost:** a purple dot with a short trail flies your best lap alongside you.
+- **Centipede** (`g3ar.sh bugs`, or "Bugs!" on the Thor): 12 see-through segments circling a 24 m loop
+  that starts 15 m ahead, at your height (8 to 45 m), bobbing 1.5 m. A segment dies when you fly
+  within 3 m of it, or when it stays in the centre crosshair (5.7 deg cone, 60 m) for 0.4 s. Each kill
+  splits the chain and the rear part turns round; the rest speed up. An arrow points to the nearest.
+- **Spotter map** (G3Link "Map"): a top-down view of the gates, the drone and the bugs, from
+  `status.txt` twice a second. It holds one adb connection only while it is open.
+- G3Link's AR rows: start, drop here, drop 15 m ahead, clear, stop / Bugs!, reset lap, Map, AR log.
+
 ## Outdoor walk test (test card)
 The goggles are on a USB tether, but the drone link is wireless, so only the drone has to move.
 Two ways (Rob, 12:27: "how am I supposed to run with the drone and have the tethered goggles on my face?"):

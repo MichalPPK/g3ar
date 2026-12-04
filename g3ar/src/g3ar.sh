@@ -4,11 +4,11 @@
 # 1. dji_glasses is restarted by hand with g3arhook.so (telemetry tap); the UI blinks once.
 # 2. dji_arhome is stopped so plane 6 is free (the live video and DJI's UI keep running).
 # 3. g3ar draws until the time is up, then stock dji_glasses and dji_arhome are restarted.
-# Bench only for now: never run this in flight.
-#   g3ar.sh drop [metres_ahead]   g3ar.sh clear   (talk to a running g3ar)
+# Flown since 2026-12-04 (high, slow, line of sight). If g3ar dies, the pilot keeps DJI's normal view.
+#   g3ar.sh drop [metres_ahead] | clear | bugs | race   (talk to a running g3ar)
 D=/data/local/tmp/g3ar
 LOG=$D/g3ar.log
-case "$1" in drop|clear) exec $D/g3ar cmd "$@" ;; esac
+case "$1" in drop|clear|bugs|race) exec $D/g3ar cmd "$@" ;; esac
 SECS=${1:-120}
 # The goggles' buzzer, as DJI's set_buzzer.sh drives it: test_buzzer -c 2500 30 <ms>.
 # (event0 is only gpio_keys on the Goggles 3, so test_beeper.sh's sendevent does nothing.)
