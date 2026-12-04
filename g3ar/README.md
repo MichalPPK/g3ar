@@ -198,5 +198,5 @@ Logs: `/data/local/tmp/g3ar/g3ar.log` (metres only).
 
 ## Build
 
-`pwsh -File build.ps1` builds `out\g3ar_probe` (NDK, links DJI's libs from `..\g3view\g3libs`).
+`pwsh -File build.ps1` builds `out\g3ar_probe` (NDK, links DJI's libs: `deps\g3libs` from `tools\fetch_deps.ps1`, or `..\g3view\g3libs`).
 Run on the goggles: stop `dji_arhome`, run `g3ar_probe 20 1`, then start `dji_arhome` again.
