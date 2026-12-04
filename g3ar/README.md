@@ -169,6 +169,16 @@ Logs: `/data/local/tmp/g3ar/g3ar.log` (metres only).
 
 ## Open, in order
 
+0. **DJI's HUD can vanish during an AR run (safety).** With the drone linked, the restarted, hooked
+   `dji_glasses` (it draws DJI's HUD on plane 5) sometimes clears that layer about 10 s in, and it stays
+   empty until the run ends and stock is back. Seen 2026-12-04 on Rob's flight and in 1 of 3
+   `tools/hud_ab.sh` runs, in both start modes (old adb-shell start and the init-like start that is now
+   the default); never in runs that leave `dji_glasses` alone (`G3AR_NOHOOK=1`). Init can't start the
+   hooked copy itself: bind mounts fail with EINVAL on this kernel. Next: stop `dji_arhome` *before*
+   restarting `dji_glasses` (the hooked copy logs refused connections to `/duss/mb/0x1c06`), capture
+   logcat through a bad run, and longer term get telemetry without restarting `dji_glasses`.
+   Measure with `tools/hud_check.sh` (white HUD pixels in the bottom strip; 0 = gone). Until fixed, don't
+   rely on DJI's HUD during an AR flight.
 1. **Video horizon and modes.** See the last bullet above.
 2. **Rate.** 10 Hz attitude is coarse for fast FPV turns. Check whether it speeds up when armed or
    flying, and look for angular rates. Otherwise predict between samples, or measure rotation from the
