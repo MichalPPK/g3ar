@@ -12,6 +12,12 @@
  *         vgx vgy vgz (int16, 0.1 m/s), pitch roll yaw (int16, 0.1 deg, yaw = compass heading)
  * World frame: NED metres from the first GPS fix. Attitude = gimbal quaternion turned by a yaw offset
  * that is pulled slowly (YAW_TAU) towards the FC compass, so motion is smooth and gates stay on north.
+ * The compass is unreliable near the ground (it swung 20 deg on the 2026-12-04 flight after landing):
+ * before the first time airborne (AIR_M) the offset follows it so there is a reference; after that
+ * it only learns while airborne and is held on the ground.
+ * Horizontal position: the GPS fixes are blended with the FC velocity (POS_TAU), which takes out the
+ * metre-scale jitter. The velocity axes (vgx/vgy = north/east) are checked against the GPS track while
+ * moving; if they disagree, raw GPS is used. G3AR_POSFILTER=0 turns it off.
  * Everything is drawn delay_ms in the past, interpolated between the 10 Hz samples.
  * Camera: equidistant fisheye r = f * theta (814 px/rad held through Rob's pinning test).
  *
@@ -47,6 +53,8 @@
 #define GATE_HALF 2.0f   /* 4 m square */
 #define MAX_TOP_M 61.0f  /* 200 ft */
 #define YAW_TAU 5.0      /* s, compass pull on the gimbal yaw */
+#define AIR_M 2.0f       /* m above take-off: airborne, the compass is trusted */
+#define POS_TAU 2.0      /* s, GPS pull on the velocity-integrated position */
 #define EARTH_R 6371000.0
 
 static volatile sig_atomic_t g_stop;
@@ -99,7 +107,7 @@ static int send_cmd(int argc, char **argv) {
 
 /* ---------------- telemetry ---------------- */
 typedef struct { double t; float q[4]; } qsample;
-typedef struct { double t, lat, lon; float h, vn, ve, vd, hdg, pitch; } fsample;
+typedef struct { double t, lat, lon; float h, vn, ve, vd, hdg, pitch, n, e; } fsample; /* n e: filtered NE */
 static qsample g_qs[NS];
 static fsample g_fs[NS];
 static int g_qn, g_qhead, g_fn, g_fhead;
@@ -111,6 +119,10 @@ static double g_btn_t;
 static double g_lat0, g_lon0, g_coslat0;
 static int g_have_off;
 static float g_yaw_off; /* world yaw = gimbal yaw + offset */
+static int g_been_air;      /* airborne at least once this run */
+static int g_posfilter = 1; /* velocity blend on; off by env or a failed axis check */
+static int g_vchk_n;        /* FC velocity vs GPS track: moving samples, sum of cosines */
+static float g_vchk_sum;
 
 static void quat_mat(const float q[4], float R[3][3]) {
     float w = q[0], x = q[1], y = q[2], z = q[3];
@@ -167,7 +179,9 @@ static void tele_poll(int s) {
             g_fc_n++;
             float hdg = v[6] / 10.0f * (float)M_PI / 180, pitch = v[4] / 10.0f;
             /* compass pull on the gimbal yaw (skip near-vertical attitudes, where yaw is meaningless) */
-            if (g_qn && fabsf(pitch) < 60) {
+            float hnow = v[0] / 10.0f;
+            if (hnow > AIR_M) g_been_air = 1;
+            if (g_qn && fabsf(pitch) < 60 && (!g_been_air || hnow > AIR_M)) {
                 float meas = wrapf(hdg - quat_yaw(g_qs[g_qhead].q));
                 if (!g_have_off) g_yaw_off = meas, g_have_off = 1;
                 else g_yaw_off = wrapf(g_yaw_off + (float)(1 - exp(-0.1 / YAW_TAU)) * wrapf(meas - g_yaw_off));
@@ -180,6 +194,38 @@ static void tele_poll(int s) {
             f->t = t, f->lat = lat, f->lon = lon, f->h = v[0] / 10.0f;
             f->vn = v[1] / 10.0f, f->ve = v[2] / 10.0f, f->vd = v[3] / 10.0f;
             f->hdg = hdg, f->pitch = pitch;
+            float gp[3];
+            ned(lat, lon, f->h, gp);
+            const fsample *pr = &g_fs[(g_fhead - 1 + NS) % NS];
+            float dt = g_fn ? (float)(t - pr->t) : 0;
+            if (!g_fn || dt <= 0 || dt > 1.0f) {
+                f->n = gp[0], f->e = gp[1]; /* first fix or a gap: start on GPS */
+            } else {
+                /* check the velocity axes against the GPS track over ~1 s while moving */
+                const fsample *old = &g_fs[(g_fhead - 10 + NS) % NS];
+                if (g_fn >= 11 && t - old->t > 0.8 && t - old->t < 1.3 && g_vchk_n < 30) {
+                    float on[3];
+                    ned(old->lat, old->lon, old->h, on);
+                    float gn = (gp[0] - on[0]) / (float)(t - old->t), ge = (gp[1] - on[1]) / (float)(t - old->t);
+                    float gs = sqrtf(gn * gn + ge * ge), fs = sqrtf(f->vn * f->vn + f->ve * f->ve);
+                    if (gs > 2 && fs > 2) {
+                        g_vchk_sum += (gn * f->vn + ge * f->ve) / (gs * fs);
+                        if (++g_vchk_n == 30) {
+                            float m = g_vchk_sum / g_vchk_n;
+                            printf("velocity check: mean cos %.2f over %d moving samples: %s\n", m, g_vchk_n,
+                                   m > 0.7f ? "FC velocity is north/east, blend stays on" : "axes disagree, raw GPS from now");
+                            if (m <= 0.7f) g_posfilter = 0;
+                        }
+                    }
+                }
+                if (g_posfilter) {
+                    float k = (float)(1 - exp(-dt / POS_TAU));
+                    float pn = pr->n + 0.5f * (pr->vn + f->vn) * dt, pe = pr->e + 0.5f * (pr->ve + f->ve) * dt;
+                    f->n = pn + k * (gp[0] - pn), f->e = pe + k * (gp[1] - pe);
+                } else {
+                    f->n = gp[0], f->e = gp[1];
+                }
+            }
             if (g_fn < NS) g_fn++;
         }
     }
@@ -213,7 +259,7 @@ static int position_at(double t, float p[3]) {
     if (t >= nw->t || g_fn == 1) {
         float dt = (float)fmin(t - nw->t, 0.2);
         if (dt < 0) dt = 0;
-        ned(nw->lat, nw->lon, nw->h, p);
+        p[0] = nw->n, p[1] = nw->e, p[2] = -nw->h;
         p[0] += nw->vn * dt, p[1] += nw->ve * dt, p[2] += nw->vd * dt;
         return 1;
     }
@@ -221,12 +267,13 @@ static int position_at(double t, float p[3]) {
         const fsample *b = &g_fs[(g_fhead - k + NS) % NS], *a = &g_fs[(g_fhead - k - 1 + NS) % NS];
         if (t >= a->t) {
             double u = (t - a->t) / (b->t - a->t + 1e-9);
-            ned(a->lat + (b->lat - a->lat) * u, a->lon + (b->lon - a->lon) * u, a->h + (b->h - a->h) * (float)u, p);
+            p[0] = a->n + (b->n - a->n) * (float)u, p[1] = a->e + (b->e - a->e) * (float)u;
+            p[2] = -(a->h + (b->h - a->h) * (float)u);
             return 1;
         }
     }
     const fsample *o = &g_fs[(g_fhead - g_fn + 1 + NS) % NS];
-    ned(o->lat, o->lon, o->h, p);
+    p[0] = o->n, p[1] = o->e, p[2] = -o->h;
     return 1;
 }
 
@@ -397,6 +444,7 @@ int main(int argc, char **argv) {
     if (argc > 2 && atof(argv[2]) > 0) g_f = (float)atof(argv[2]);
     double delay = (argc > 3 && argv[3][0] ? atof(argv[3]) : 80) / 1000.0;
     g_bench = getenv("G3AR_BENCH") && atoi(getenv("G3AR_BENCH")) > 0;
+    if (getenv("G3AR_POSFILTER") && !atoi(getenv("G3AR_POSFILTER"))) g_posfilter = 0;
     g_course = getenv("G3AR_COURSE") ? getenv("G3AR_COURSE")
              : g_bench ? "/data/local/tmp/g3ar/bench_course.txt" : "/data/local/tmp/g3ar/course.txt";
     signal(SIGINT, on_signal);
@@ -474,9 +522,10 @@ int main(int argc, char **argv) {
         cur = (cur + 1) % NBUF;
         frames++;
         if (t - last >= 2.0) {
-            printf("g3ar: %.0f fps, gim %d fc %d | pos N %.1f E %.1f up %.1f m | yaw off %.1f | gates %d, nearest %.1f m\n",
+            printf("g3ar: %.0f fps, gim %d fc %d | pos N %.1f E %.1f up %.1f m | yaw off %.1f%s | gates %d, nearest %.1f m%s\n",
                    frames / (t - last), g_gim_n, g_fc_n, g_pos[0], g_pos[1], -g_pos[2],
-                   g_yaw_off * 180 / M_PI, g_ng, nearest);
+                   g_yaw_off * 180 / M_PI, g_been_air && -g_pos[2] <= AIR_M ? " (held)" : "", g_ng, nearest,
+                   g_posfilter ? "" : " | raw GPS");
             frames = 0, last = t;
         }
         double spare = 0.0099 - (now_s() - t);
