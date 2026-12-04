@@ -1,18 +1,28 @@
 /*
- * g3ar: draw AR over the live DJI feed on graphics plane 6 (between the video and DJI's UI).
+ * g3ar: draw AR gates over the live DJI feed on graphics plane 6 (between the video and DJI's UI).
  *
- *   g3ar [seconds] [f_px_per_rad] [delay_ms]
+ *   g3ar [seconds] [f_px_per_rad] [delay_ms]     run (g3ar.sh does the DJI service handling)
+ *   g3ar cmd drop [metres_ahead]                  drop a gate ahead of the drone (default 15 m)
+ *   g3ar cmd clear                                remove every gate
  *
- * Bench version: a 4 m gate 20 m ahead, fixed in the direction the camera pointed at the first gimbal
- * sample, plus the horizon. Telemetry arrives from g3arhook.so (in dji_glasses) on the abstract socket
- * "\0g3ar". Attitude = the gimbal quaternion (04/05): body-to-NED, w x y z floats at payload +24; its yaw
- * has an arbitrary zero (see README), which does not matter while the gate is anchored to it.
- * Camera model: equidistant fisheye, r = f * theta, centred on the screen.
- * The attitude is drawn delay_ms in the past, interpolated between samples (they come at 10 Hz).
+ * Telemetry arrives from g3arhook.so (inside dji_glasses) on the abstract socket "\0g3ar":
+ *   04/05 gimbal quaternion, body-to-NED, w x y z floats at payload +24 (10 Hz): the camera's real
+ *         pointing (its pitch is the gimbal's, its roll follows the body), yaw with an arbitrary zero
+ *   03/43 FC OSD general (10 Hz): lon, lat (double, rad), height (int16, 0.1 m above take-off),
+ *         vgx vgy vgz (int16, 0.1 m/s), pitch roll yaw (int16, 0.1 deg, yaw = compass heading)
+ * World frame: NED metres from the first GPS fix. Attitude = gimbal quaternion turned by a yaw offset
+ * that is pulled slowly (YAW_TAU) towards the FC compass, so motion is smooth and gates stay on north.
+ * Everything is drawn delay_ms in the past, interpolated between the 10 Hz samples.
+ * Camera: equidistant fisheye r = f * theta (814 px/rad held through Rob's pinning test).
  *
- * Safety: never touches display port 7 and never stops a DJI service (g3ar.sh does the service
- * handling). A red square top-left means no gimbal data for over 1 s.
+ * Gates: 4 m squares, saved as lat lon height heading lines in course.txt (G3AR_COURSE), so they
+ * survive a restart. Logs give metres only, never coordinates. No gate top above 61 m (200 ft).
+ * Indicators top-left: red = no gimbal data for 1 s, orange = no GPS position for 1.5 s.
+ * G3AR_BENCH=1 (indoors, no GPS): the drone stands at a made-up origin (real height and attitude), and
+ * gates go to bench_course.txt, never to the real course.
+ * Safety: never touches display port 7 and never stops a DJI service.
  */
+#include <errno.h>
 #include <math.h>
 #include <signal.h>
 #include <stddef.h>
@@ -29,7 +39,12 @@
 #define W 1920
 #define H 1080
 #define NBUF 3
-#define NS 16 /* gimbal sample ring */
+#define NS 16            /* sample rings */
+#define MAXG 32          /* gates */
+#define GATE_HALF 2.0f   /* 4 m square */
+#define MAX_TOP_M 61.0f  /* 200 ft */
+#define YAW_TAU 5.0      /* s, compass pull on the gimbal yaw */
+#define EARTH_R 6371000.0
 
 static volatile sig_atomic_t g_stop;
 static void on_signal(int s) { (void)s; g_stop = 1; }
@@ -39,25 +54,77 @@ static double now_s(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec + t.tv_nsec / 1e9;
 }
+static float wrapf(float a) { /* to -pi..pi */
+    while (a > (float)M_PI) a -= 2 * (float)M_PI;
+    while (a < -(float)M_PI) a += 2 * (float)M_PI;
+    return a;
+}
 
-/* ---------------- telemetry ---------------- */
-typedef struct { double t; float q[4]; } qsample;
-static qsample g_qs[NS];
-static int g_qn, g_qhead; /* count, index of newest */
-static int g_fc_n, g_gim_n;
-static float g_fc_heading, g_fc_height;
-
-static int tele_open(void) {
+/* ---------------- sockets ---------------- */
+static int bind_abstract(const char *name) {
     int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     struct sockaddr_un a;
     memset(&a, 0, sizeof(a));
     a.sun_family = AF_UNIX;
-    memcpy(a.sun_path, "\0g3ar", 5);
-    if (s < 0 || bind(s, (struct sockaddr *)&a, offsetof(struct sockaddr_un, sun_path) + 5)) {
-        perror("bind @g3ar");
+    size_t n = strlen(name);
+    memcpy(a.sun_path + 1, name, n);
+    if (s < 0 || bind(s, (struct sockaddr *)&a, offsetof(struct sockaddr_un, sun_path) + 1 + n)) {
+        fprintf(stderr, "bind @%s: %s\n", name, strerror(errno));
         return -1;
     }
     return s;
+}
+
+static int send_cmd(int argc, char **argv) {
+    char msg[128] = "";
+    for (int i = 2; i < argc; i++) {
+        strncat(msg, argv[i], sizeof(msg) - strlen(msg) - 2);
+        if (i + 1 < argc) strcat(msg, " ");
+    }
+    int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    memcpy(a.sun_path, "\0g3arcmd", 8);
+    if (sendto(s, msg, strlen(msg), 0, (struct sockaddr *)&a, offsetof(struct sockaddr_un, sun_path) + 8) < 0) {
+        printf("g3ar is not running (%s)\n", strerror(errno));
+        return 1;
+    }
+    printf("sent: %s\n", msg);
+    return 0;
+}
+
+/* ---------------- telemetry ---------------- */
+typedef struct { double t; float q[4]; } qsample;
+typedef struct { double t, lat, lon; float h, vn, ve, vd, hdg, pitch; } fsample;
+static qsample g_qs[NS];
+static fsample g_fs[NS];
+static int g_qn, g_qhead, g_fn, g_fhead;
+static int g_fc_n, g_gim_n;
+static int g_have_origin;
+static int g_bench; /* G3AR_BENCH=1: no GPS needed, own course file */
+static double g_lat0, g_lon0, g_coslat0;
+static int g_have_off;
+static float g_yaw_off; /* world yaw = gimbal yaw + offset */
+
+static void quat_mat(const float q[4], float R[3][3]) {
+    float w = q[0], x = q[1], y = q[2], z = q[3];
+    R[0][0] = 1 - 2 * (y * y + z * z); R[0][1] = 2 * (x * y - w * z);     R[0][2] = 2 * (x * z + w * y);
+    R[1][0] = 2 * (x * y + w * z);     R[1][1] = 1 - 2 * (x * x + z * z); R[1][2] = 2 * (y * z - w * x);
+    R[2][0] = 2 * (x * z - w * y);     R[2][1] = 2 * (y * z + w * x);     R[2][2] = 1 - 2 * (x * x + y * y);
+}
+static float quat_yaw(const float q[4]) {
+    return atan2f(2 * (q[0] * q[3] + q[1] * q[2]), 1 - 2 * (q[2] * q[2] + q[3] * q[3]));
+}
+
+static void ned(double lat, double lon, float h, float p[3]) {
+    p[0] = (float)((lat - g_lat0) * EARTH_R);
+    p[1] = (float)((lon - g_lon0) * EARTH_R * g_coslat0);
+    p[2] = -h;
+}
+static void ned_to_ll(const float p[3], double *lat, double *lon) {
+    *lat = g_lat0 + p[0] / EARTH_R;
+    *lon = g_lon0 + p[1] / (EARTH_R * g_coslat0);
 }
 
 static void tele_poll(int s) {
@@ -69,22 +136,44 @@ static void tele_poll(int s) {
         uint32_t len;
         memcpy(&len, b + 20, 4);
         const uint8_t *p = b + 24;
+        double t = now_s();
         if (set == 4 && id == 5 && len >= 40 && n >= 24 + 40) {
             float q[4];
             memcpy(q, p + 24, 16);
             float m = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
             if (m < 0.9f || m > 1.1f) continue;
             g_qhead = (g_qhead + 1) % NS;
-            g_qs[g_qhead].t = now_s();
+            g_qs[g_qhead].t = t;
             for (int i = 0; i < 4; i++) g_qs[g_qhead].q[i] = q[i] / m;
             if (g_qn < NS) g_qn++;
             g_gim_n++;
         } else if (set == 3 && id == 0x43 && len >= 30 && n >= 24 + 30) {
+            double lon, lat;
             int16_t v[7];
+            memcpy(&lon, p, 8);
+            memcpy(&lat, p + 8, 8);
             memcpy(v, p + 16, 14);
-            g_fc_height = v[0] / 10.0f;
-            g_fc_heading = v[6] / 10.0f;
             g_fc_n++;
+            float hdg = v[6] / 10.0f * (float)M_PI / 180, pitch = v[4] / 10.0f;
+            /* compass pull on the gimbal yaw (skip near-vertical attitudes, where yaw is meaningless) */
+            if (g_qn && fabsf(pitch) < 60) {
+                float meas = wrapf(hdg - quat_yaw(g_qs[g_qhead].q));
+                if (!g_have_off) g_yaw_off = meas, g_have_off = 1;
+                else g_yaw_off = wrapf(g_yaw_off + (float)(1 - exp(-0.1 / YAW_TAU)) * wrapf(meas - g_yaw_off));
+            }
+            if (fabs(lat) < 1e-6 && fabs(lon) < 1e-6) { /* no GPS fix */
+                if (!g_bench) continue;
+                lat = lon = 0; /* bench: stand at a made-up origin, height and attitude stay real */
+            } else if (g_bench) {
+                continue; /* bench mode never mixes in real positions */
+            }
+            if (!g_have_origin) g_lat0 = lat, g_lon0 = lon, g_coslat0 = cos(lat), g_have_origin = 1;
+            g_fhead = (g_fhead + 1) % NS;
+            fsample *f = &g_fs[g_fhead];
+            f->t = t, f->lat = lat, f->lon = lon, f->h = v[0] / 10.0f;
+            f->vn = v[1] / 10.0f, f->ve = v[2] / 10.0f, f->vd = v[3] / 10.0f;
+            f->hdg = hdg, f->pitch = pitch;
+            if (g_fn < NS) g_fn++;
         }
     }
 }
@@ -110,18 +199,101 @@ static int attitude_at(double t, float q[4]) {
     return 1;
 }
 
-/* body-to-world rotation matrix from q = (w, x, y, z) */
-static void quat_mat(const float q[4], float R[3][3]) {
-    float w = q[0], x = q[1], y = q[2], z = q[3];
-    R[0][0] = 1 - 2 * (y * y + z * z); R[0][1] = 2 * (x * y - w * z);     R[0][2] = 2 * (x * z + w * y);
-    R[1][0] = 2 * (x * y + w * z);     R[1][1] = 1 - 2 * (x * x + z * z); R[1][2] = 2 * (y * z - w * x);
-    R[2][0] = 2 * (x * z - w * y);     R[2][1] = 2 * (y * z + w * x);     R[2][2] = 1 - 2 * (x * x + y * y);
+/* NED position at time t: lerp between fixes; past the newest, run on its velocity for up to 0.2 s */
+static int position_at(double t, float p[3]) {
+    if (!g_fn) return 0;
+    const fsample *nw = &g_fs[g_fhead];
+    if (t >= nw->t || g_fn == 1) {
+        float dt = (float)fmin(t - nw->t, 0.2);
+        if (dt < 0) dt = 0;
+        ned(nw->lat, nw->lon, nw->h, p);
+        p[0] += nw->vn * dt, p[1] += nw->ve * dt, p[2] += nw->vd * dt;
+        return 1;
+    }
+    for (int k = 0; k < g_fn - 1; k++) {
+        const fsample *b = &g_fs[(g_fhead - k + NS) % NS], *a = &g_fs[(g_fhead - k - 1 + NS) % NS];
+        if (t >= a->t) {
+            double u = (t - a->t) / (b->t - a->t + 1e-9);
+            ned(a->lat + (b->lat - a->lat) * u, a->lon + (b->lon - a->lon) * u, a->h + (b->h - a->h) * (float)u, p);
+            return 1;
+        }
+    }
+    const fsample *o = &g_fs[(g_fhead - g_fn + 1 + NS) % NS];
+    ned(o->lat, o->lon, o->h, p);
+    return 1;
+}
+
+/* ---------------- course ---------------- */
+typedef struct { double lat, lon; float h, hdg; } gate_t;
+static gate_t g_gates[MAXG];
+static int g_ng;
+static const char *g_course;
+
+static void course_load(void) {
+    FILE *f = fopen(g_course, "r");
+    g_ng = 0;
+    if (!f) return;
+    char line[160];
+    while (g_ng < MAXG && fgets(line, sizeof(line), f)) {
+        gate_t g;
+        if (line[0] == '#' || sscanf(line, "%lf %lf %f %f", &g.lat, &g.lon, &g.h, &g.hdg) != 4) continue;
+        g.hdg *= (float)M_PI / 180;
+        g_gates[g_ng++] = g;
+    }
+    fclose(f);
+}
+
+static void course_save(void) {
+    FILE *f = fopen(g_course, "w");
+    if (!f) { printf("cannot write %s\n", g_course); return; }
+    fprintf(f, "# g3ar course: lat lon (rad) height_m (above take-off) heading_deg\n");
+    for (int i = 0; i < g_ng; i++)
+        fprintf(f, "%.10f %.10f %.1f %.1f\n", g_gates[i].lat, g_gates[i].lon, g_gates[i].h, g_gates[i].hdg * 180 / M_PI);
+    fclose(f);
+}
+
+static float g_R[3][3]; /* body (camera) to world (NED), current frame */
+static float g_pos[3];  /* drone NED, current frame */
+static int g_pos_ok;
+
+static void cmd_poll(int s) {
+    char m[128];
+    ssize_t n;
+    while ((n = recv(s, m, sizeof(m) - 1, MSG_DONTWAIT)) > 0) {
+        m[n] = 0;
+        if (!strncmp(m, "clear", 5)) {
+            g_ng = 0;
+            course_save();
+            printf("cmd clear: no gates\n");
+        } else if (!strncmp(m, "drop", 4)) {
+            float ahead = 15;
+            if (m[4]) ahead = (float)atof(m + 5);
+            if (!g_pos_ok || !g_have_origin) { printf("cmd drop: no GPS position yet, not dropped\n"); continue; }
+            if (g_ng >= MAXG) { printf("cmd drop: course full (%d)\n", MAXG); continue; }
+            float fn = g_R[0][0], fe = g_R[1][0], fl = sqrtf(fn * fn + fe * fe);
+            if (fl < 0.2f) { printf("cmd drop: camera points straight up or down, not dropped\n"); continue; }
+            fn /= fl, fe /= fl;
+            float h = -g_pos[2];
+            if (h < GATE_HALF) h = GATE_HALF; /* never below the take-off level */
+            if (h + GATE_HALF > MAX_TOP_M) { printf("cmd drop: gate top would be over %.0f m, not dropped\n", MAX_TOP_M); continue; }
+            float c[3] = {g_pos[0] + ahead * fn, g_pos[1] + ahead * fe, -h};
+            gate_t g;
+            ned_to_ll(c, &g.lat, &g.lon);
+            g.h = h;
+            g.hdg = atan2f(fe, fn);
+            g_gates[g_ng++] = g;
+            course_save();
+            printf("cmd drop: gate %d, %.0f m ahead, centre %.1f m up, heading %.0f deg\n", g_ng, ahead, h,
+                   g.hdg * 180 / M_PI);
+        } else {
+            printf("cmd ?: %s\n", m);
+        }
+    }
 }
 
 /* ---------------- drawing ---------------- */
 static uint32_t *g_px;
-static float g_f = 814.f; /* px per rad: 155 deg across the 1920x1080 diagonal */
-static float g_R[3][3];
+static float g_f = 814.f;
 
 static void dot(int x, int y, int th, uint32_t c) {
     for (int j = -th / 2; j <= th / 2; j++) {
@@ -146,7 +318,7 @@ static void line(int x0, int y0, int x1, int y1, int th, uint32_t c) {
     }
 }
 
-/* world direction (NED, any length) -> screen; 0 if behind the lens' 160 deg field */
+/* world vector (NED, from the camera) -> screen; 0 if outside the lens' 160 deg field */
 static int project(const float vw[3], int *u, int *v) {
     float b[3];
     for (int i = 0; i < 3; i++) b[i] = g_R[0][i] * vw[0] + g_R[1][i] * vw[1] + g_R[2][i] * vw[2];
@@ -159,7 +331,6 @@ static int project(const float vw[3], int *u, int *v) {
     return 1;
 }
 
-/* a world-space segment, subdivided so the fisheye curves it */
 static void seg3(const float a[3], const float b[3], int th, uint32_t c) {
     int pu = 0, pv = 0, pok = 0;
     for (int i = 0; i <= 16; i++) {
@@ -170,23 +341,36 @@ static void seg3(const float a[3], const float b[3], int th, uint32_t c) {
     }
 }
 
-static void draw_scene(float gate_az) {
-    /* horizon: elevation 0 all round */
+static float draw_scene(void) {
     int pu = 0, pv = 0, pok = 0;
-    for (int d = 0; d <= 360; d += 2) {
+    for (int d = 0; d <= 360; d += 2) { /* horizon */
         float a = d * (float)M_PI / 180, p[3] = {cosf(a), sinf(a), 0};
         int u, v, ok = project(p, &u, &v);
         if (ok && pok) line(pu, pv, u, v, 3, 0x90FFFFFFu);
         pu = u, pv = v, pok = ok;
     }
-    /* gate: 4 m square, centre 20 m away at eye level, facing back along the anchor direction */
-    float fx = cosf(gate_az), fy = sinf(gate_az), D = 20, S = 2;
-    float c[3] = {D * fx, D * fy, 0}, r[3] = {-fy, fx, 0};
-    float k[4][3];
-    int sg[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 3; j++) k[i][j] = c[j] + sg[i][0] * S * r[j] + (j == 2 ? sg[i][1] * S : 0);
-    for (int i = 0; i < 4; i++) seg3(k[i], k[(i + 1) % 4], 9, 0xFF00FF40u);
+    float nearest = -1;
+    if (!g_pos_ok) return nearest;
+    for (int gi = 0; gi < g_ng; gi++) {
+        const gate_t *g = &g_gates[gi];
+        float c[3];
+        ned(g->lat, g->lon, g->h, c);
+        for (int j = 0; j < 3; j++) c[j] -= g_pos[j];
+        float dist = sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+        if (nearest < 0 || dist < nearest) nearest = dist;
+        if (dist > 400) continue;
+        float r[3] = {-sinf(g->hdg), cosf(g->hdg), 0}, k[4][3];
+        int sg[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 3; j++) k[i][j] = c[j] + sg[i][0] * GATE_HALF * r[j] + (j == 2 ? sg[i][1] * GATE_HALF : 0);
+        int th = dist < 10 ? 11 : dist < 40 ? 9 : 6;
+        for (int i = 0; i < 4; i++) seg3(k[i], k[(i + 1) % 4], th, 0xFF00FF40u);
+    }
+    return nearest;
+}
+
+static void square(int x0, uint32_t c) {
+    for (int y = 40; y < 100; y++) for (int x = x0; x < x0 + 60; x++) g_px[y * W + x] = c;
 }
 
 static duss_hal_device_desc_t g_devs[] = {
@@ -196,17 +380,21 @@ static duss_hal_device_desc_t g_devs[] = {
 };
 
 int main(int argc, char **argv) {
-    double secs = argc > 1 ? atof(argv[1]) : 120;
-    /* empty or 0 arguments keep the defaults (g3ar.sh passes "" when not given) */
+    setvbuf(stdout, 0, _IONBF, 0);
+    if (argc > 1 && !strcmp(argv[1], "cmd")) return send_cmd(argc, argv);
+    double secs = argc > 1 && atof(argv[1]) > 0 ? atof(argv[1]) : 120;
     if (argc > 2 && atof(argv[2]) > 0) g_f = (float)atof(argv[2]);
     double delay = (argc > 3 && argv[3][0] ? atof(argv[3]) : 80) / 1000.0;
-    setvbuf(stdout, 0, _IONBF, 0);
+    g_bench = getenv("G3AR_BENCH") && atoi(getenv("G3AR_BENCH")) > 0;
+    g_course = getenv("G3AR_COURSE") ? getenv("G3AR_COURSE")
+             : g_bench ? "/data/local/tmp/g3ar/bench_course.txt" : "/data/local/tmp/g3ar/course.txt";
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGHUP, on_signal);
 
-    int ts = tele_open();
-    if (ts < 0) return 1;
+    int ts = bind_abstract("g3ar"), cs = bind_abstract("g3arcmd");
+    if (ts < 0 || cs < 0) return 1;
+    course_load();
 
     duss_hal_obj_handle_t dev = 0;
     duss_disp_instance_handle_t *inst = 0;
@@ -238,40 +426,44 @@ int main(int argc, char **argv) {
         if (!px[i]) { printf("FAIL fb alloc\n"); g_stop = 1; break; }
         memset(px[i], 0, W * H * 4);
     }
-    printf("g3ar: plane 6, f %.0f px/rad, delay %.0f ms\n", g_f, delay * 1000);
+    printf("g3ar: plane 6, f %.0f px/rad, delay %.0f ms, %d gates in course%s\n", g_f, delay * 1000, g_ng,
+           g_bench ? " (BENCH: no GPS, fixed origin)" : "");
 
     double t0 = now_s(), last = t0;
-    int cur = 0, frames = 0, anchored = 0;
-    float gate_az = 0;
+    int cur = 0, frames = 0;
+    float nearest = -1;
     while (!g_stop && now_s() - t0 < secs) {
         tele_poll(ts);
         double t = now_s();
         g_px = px[cur];
         memset(g_px, 0, W * H * 4);
-        float q[4];
-        int have = attitude_at(t - delay, q);
-        if (have && !anchored) {
-            quat_mat(q, g_R);
-            gate_az = atan2f(g_R[1][0], g_R[0][0]); /* camera forward, flattened to the horizon */
-            anchored = 1;
-            printf("anchored gate at gimbal yaw %.1f deg\n", gate_az * 180 / M_PI);
+        float q[4], Rg[3][3];
+        if (attitude_at(t - delay, q)) {
+            quat_mat(q, Rg);
+            float c = cosf(g_yaw_off), s = sinf(g_yaw_off);
+            for (int j = 0; j < 3; j++) {
+                g_R[0][j] = c * Rg[0][j] - s * Rg[1][j];
+                g_R[1][j] = s * Rg[0][j] + c * Rg[1][j];
+                g_R[2][j] = Rg[2][j];
+            }
+            g_pos_ok = position_at(t - delay, g_pos);
+            cmd_poll(cs);
+            nearest = draw_scene();
+        } else {
+            cmd_poll(cs);
         }
-        if (have) {
-            quat_mat(q, g_R);
-            draw_scene(gate_az);
-        }
-        if (!g_qn || t - g_qs[g_qhead].t > 1.0)
-            for (int y = 40; y < 100; y++) for (int x = 40; x < 100; x++) g_px[y * W + x] = 0xFFFF2020u;
+        if (!g_qn || t - g_qs[g_qhead].t > 1.0) square(40, 0xFFFF2020u);
+        if (!g_fn || t - g_fs[g_fhead].t > 1.5) square(110, 0xFFFF9000u);
         duss_hal_mem_sync(G3_FB_MEM_HANDLE(fb[cur]), 0);
         duss_hal_display_push_frame(inst, plane, fb[cur]);
         cur = (cur + 1) % NBUF;
         frames++;
         if (t - last >= 2.0) {
-            printf("g3ar: %.0f fps, gimbal %d, fc %d msgs (heading %.1f, height %.1f m)\n",
-                   frames / (t - last), g_gim_n, g_fc_n, g_fc_heading, g_fc_height);
+            printf("g3ar: %.0f fps, gim %d fc %d | pos N %.1f E %.1f up %.1f m | yaw off %.1f | gates %d, nearest %.1f m\n",
+                   frames / (t - last), g_gim_n, g_fc_n, g_pos[0], g_pos[1], -g_pos[2],
+                   g_yaw_off * 180 / M_PI, g_ng, nearest);
             frames = 0, last = t;
         }
-        /* pace at about the panel's 100 Hz */
         double spare = 0.0099 - (now_s() - t);
         if (spare > 0) usleep((useconds_t)(spare * 1e6));
     }

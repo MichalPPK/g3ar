@@ -5,14 +5,22 @@
 # 2. dji_arhome is stopped so plane 6 is free (the live video and DJI's UI keep running).
 # 3. g3ar draws until the time is up, then stock dji_glasses and dji_arhome are restarted.
 # Bench only for now: never run this in flight.
+#   g3ar.sh drop [metres_ahead]   g3ar.sh clear   (talk to a running g3ar)
 D=/data/local/tmp/g3ar
 LOG=$D/g3ar.log
+case "$1" in drop|clear) exec $D/g3ar cmd "$@" ;; esac
 SECS=${1:-120}
+# The goggles' buzzer, as DJI's set_buzzer.sh drives it: test_buzzer -c 2500 30 <ms>.
+# (event0 is only gpio_keys on the Goggles 3, so test_beeper.sh's sendevent does nothing.)
+beep() { test_buzzer -c 2500 30 $1 >/dev/null 2>&1; }
 {
   echo "=== $(date +%T) g3ar.sh $*"
   for p in g3view g3st3d g3ar; do
     if [ -n "$(pidof $p)" ]; then echo "refusing: $p is running (another display program)"; exit 1; fi
   done
+  # Countdown for Rob: 9 short beeps, then a high long 10th; the test starts right after it.
+  i=1; while [ $i -le 9 ]; do beep 150; sleep 0.4; i=$((i+1)); done
+  beep 700
   P=$(pidof dji_glasses)
   if [ -z "$P" ] || ! grep -q g3arhook /proc/$P/maps 2>/dev/null; then
     runcon u:r:init:s0 /system/bin/setprop ctl.stop dji_glasses
@@ -33,4 +41,6 @@ SECS=${1:-120}
   runcon u:r:init:s0 /system/bin/setprop ctl.start dji_glasses
   sleep 2
   echo "=== $(date +%T) restored: glasses=$(getprop init.svc.dji_glasses) arhome=$(getprop init.svc.dji_arhome)"
+  # end of test: two low beeps
+  beep 300; sleep 0.3; beep 300
 } >> $LOG 2>&1

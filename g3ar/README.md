@@ -77,15 +77,39 @@ Rob (11:57): "it worked", the gate stayed level and slid sideways as he turned t
 **Pinning test (12:10):** the gate was anchored on a real object, and it held through fast panning and
 through tilting the gimbal. So f = 814 px/rad and an 80 ms delay are about right as they are.
 
-## Next: position-anchored gates
-The bench version uses rotation only (the gate stays 20 m ahead of the drone). To make gates real:
-1. Local NED position from 03/43 (lat/lon to metres from an origin, height), predicted between the
-   10 Hz samples with the velocities.
-2. Gates as fixed NED points with a heading; draw the vector from the drone to each corner.
-3. Yaw: gimbal quaternion for motion, its offset pulled slowly towards the FC compass heading.
-4. "Drop gate here": hover, press a button (RC3 button through the gfsk hook, or a goggles key), and a
-   gate is saved at the drone's position and heading, capped at 61 m. Gates go in a small course file.
-5. Walk test outdoors (GPS): carry the drone towards a dropped gate, then fly high and slow.
+## Position-anchored gates (built 2026-12-04, bench-tested without GPS)
+- **Position:** NED metres from the first GPS fix (03/43 lat/lon/height), blended between the 10 Hz
+  fixes at the same 80 ms delay. Past the newest fix it runs on the FC velocities for up to 0.2 s
+  (assumed vgx/vgy/vgz = north/east/down; not yet checked).
+- **Yaw:** the gimbal quaternion turned by an offset that is pulled towards the FC compass heading with
+  a 5 s time constant. Samples with |pitch| > 60° are skipped.
+- **Gates:** 4 m squares, any number up to 32, in `course.txt` (lat lon in radians, height above
+  take-off, heading). They survive a restart. Logs print metres only.
+- **Drop:** `g3ar.sh drop [m]` places a gate m metres (default 15) ahead of the camera, level, facing
+  away from you, centre at the drone's height (at least 2 m). It is refused with no GPS, with the camera
+  straight up or down, or with the gate top above 61 m. `g3ar.sh clear` removes every gate.
+- **Indicators:** red square top-left = no gimbal data for 1 s; orange = no GPS position for 1.5 s.
+- **Bench mode** `G3AR_BENCH=1` (indoors, where the FC sends lat/lon 0): the drone stands at a made-up
+  origin with its real height and attitude, and gates go to `bench_course.txt`, never the real course.
+  12:19: a drop placed gate 1, 5 m ahead, and it was saved. Rob did not see that run.
+- **Beep countdown:** every run starts with 9 short beeps and a long 10th (Rob looks after it) and ends
+  with two beeps. The buzzer is `test_buzzer -c 2500 30 <ms>`; event0 on the Goggles 3 has no beeper.
+
+Still to do: an in-flight button for the drop (which controller does Rob fly: RC3 or Motion?), gate
+pass detection and lap times, and the centipede.
+
+## Outdoor walk test (test card)
+Outdoors with a clear sky; goggles on, the drone in your hands, props off, the laptop on USB to the
+goggles.
+1. Power the drone and wait for GPS (DJI's OSD shows satellites, at least 10).
+2. On the laptop:
+   `adb -s 987654321ABCDEF shell "cd /data/local/tmp/g3ar && setsid sh g3ar.sh 300 </dev/null >/dev/null 2>&1 &"`
+3. 10 beeps; after the 10th, check that there is no orange square (GPS position OK).
+4. Point the camera along an open line and run `adb -s 987654321ABCDEF shell "sh /data/local/tmp/g3ar/g3ar.sh drop 15"`.
+5. Walk to the gate and through it, then back. Questions: does it stay over the same spot on the ground?
+   Does it grow and shrink smoothly, or jump with the GPS? Does it drift as you turn around (compass)?
+6. Raise the drone over your head: the gate should move down a little.
+Logs: `/data/local/tmp/g3ar/g3ar.log` (metres only).
 
 ## Open, in order
 
@@ -93,9 +117,7 @@ The bench version uses rotation only (the gate stays 20 m ahead of the drone). T
 2. **Rate.** 10 Hz attitude is coarse for fast FPV turns. Check whether it speeds up when armed or
    flying, and look for angular rates. Otherwise predict between samples, or measure rotation from the
    video itself.
-3. **Live feed for our process.** strace is spike-only. Planned: an `LD_PRELOAD` shim in `dji_glasses`
-   that wraps libc `recvfrom` and copies the magic-tagged frames to an abstract socket (as `g3hook` does
-   for the sticks). This needs `dji_glasses` restarted by hand with the shim.
+3. ~~Live feed for our process~~: done (`g3arhook.so`).
 4. **Camera model.** Avata 2 field of view and fisheye curve; whether stabilisation (RockSteady /
    Horizon Steady) is off.
 5. **Lag.** Line up telemetry time with video time (the UI reports about 77 ms display latency).
