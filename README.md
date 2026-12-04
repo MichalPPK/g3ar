@@ -22,8 +22,9 @@ gives you buttons, a spotter map and a live view of what the pilot sees.
 - **DJI Goggles 3** on firmware 1300 or 1600. The SELinux step only accepts kernels it has verified.
 - **DJI Avata 2** (the only drone tested). Gates need its GPS.
 - **DJI FPV Remote 3**, optional, to drop gates in flight by double-tapping start/stop.
-- An **Android device with USB host** (Android 8+) and a USB-C cable to the goggles. Tested on an AYN
-  Thor, whose second screen shows the live view.
+- An **Android device with USB host** (Android 8+) and a USB-C cable to the goggles. Tested on a
+  two-screen Android 13 handheld with a Qualcomm QCS8550 (Snapdragon 8 Gen 2 class); its second screen
+  shows the live view.
 
 ## Flying it
 
@@ -61,7 +62,7 @@ will do.
 ## Status
 
 First flown outdoors on 2026-12-04: a ring of five 8 m gates at 170 ft with timed laps, DJI's HUD and the
-AR both in the DVR recording, and live view on the Thor's second screen at about 7 fps. Still open:
+AR both in the DVR recording, and live view on the handheld's second screen at about 7 fps. Still open:
 10 Hz attitude for fast turns, an exact lens model and lower lag (see `g3ar/README.md`).
 
 ## License

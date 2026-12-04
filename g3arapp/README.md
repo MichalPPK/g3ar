@@ -1,7 +1,8 @@
 # G3AR app (Android)
 
-Runs the AR gates from an Android device plugged into the goggles' USB port. Tested on an AYN Thor,
-which has two screens. On other devices it uses one screen.
+Runs the AR gates from an Android device plugged into the goggles' USB port. Tested on a two-screen
+Android 13 handheld with a Qualcomm QCS8550 (Snapdragon 8 Gen 2 class). On one-screen devices it uses
+the one screen.
 
 ## Start AR
 
@@ -35,7 +36,7 @@ while the app is in front. The app lets go of the goggles' adb when it goes to t
 ## Live view
 
 Shows what the pilot sees: drone video, DJI's HUD and the AR, streamed from `g3cap` on the goggles over
-the app's adb link. On a device with a second display (the Thor's lower screen) it runs there by itself
+the app's adb link. On a device with a second display (such as a two-screen handheld's lower screen) it runs there by itself
 while the app is open. On a one-screen device, the **Live view** button swaps the map for it. It runs at
 about 7 fps, which is fine for a spotter but too slow and too late to fly from. It needs root adb, so
 press Start AR first.
@@ -55,5 +56,5 @@ There is no USB auto-launch filter: plugging in the goggles doesn't open the app
 
 ## Status
 
-Flown on 2026-12-04 with an Avata 2, with AR controlled from the Thor: gate drops, laps and live view on
+Flown on 2026-12-04 with an Avata 2, with AR controlled from the Android handheld: gate drops, laps and live view on
 the second screen. DJI's HUD stayed up for the whole flight.
