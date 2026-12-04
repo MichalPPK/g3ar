@@ -101,15 +101,17 @@ the way to the drone, but restarting that service with a hook would drop the RC 
 button is read from what `dji_glasses` already receives (the `g3arhook.so` tap):
 - **06/05 from the RC (src `030e0000`)**, 25 bytes, sent only on a change: **byte 12 = `0x80` while
   held**, `00` on release. Seen 2026-12-04 12:31 (`btn.txt`, strace).
-- **Wired:** a short press (under 0.8 s) of start/stop drops a gate 15 m ahead (log line `button`).
-  Not tested yet.
+- **Wired:** a short press (under 0.8 s) of start/stop drops a gate **where the drone is** (log line
+  `button`). First walk (12:41) it dropped 15 m ahead: Rob walked to where he had pressed and the gate
+  was still ahead of him. The log shows GPS tracked the walk (about 10 m of movement, 10 Hz), so the
+  position is fine; it was the 15 m. `g3ar.sh drop` with no distance now means here as well.
 - Rob pressed start/stop 3 times, then record 3 times; 06/05 fired 5 times. Not yet known whether
   record also sets that bit, so a record press may drop a gate too. Rob doesn't use start/stop in
   Manual mode; in Normal mode it does something, so check against the flight mode before real flights.
 
 ## Pocket control: G3Link on the Thor
 Goggles on the Thor's USB (instead of the laptop), Thor in a pocket. G3Link's second row of buttons:
-**AR start (10 min)** (runs `g3ar.sh 600`, with the 10-beep countdown), **Drop gate 15 m**,
+**AR start (10 min)** (runs `g3ar.sh 600`, with the 10-beep countdown), **Drop gate HERE**, **Drop 15 m ahead**,
 **Clear gates**, **AR stop** (SIGTERM to g3ar; the launcher then restores DJI's services and beeps twice),
 **AR log** (last 12 lines). Tap the USB permission dialog once when G3Link opens.
 

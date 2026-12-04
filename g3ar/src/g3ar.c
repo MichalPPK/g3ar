@@ -21,7 +21,7 @@
  * G3AR_BENCH=1 (indoors, no GPS): the drone stands at a made-up origin (real height and attitude), and
  * gates go to bench_course.txt, never to the real course.
  * G3AR_AUTODROP=<m>: drop one gate that far ahead 5 s into the run, so the USB cable can be pulled.
- * FPV Remote 3 start/stop, short press (under 0.8 s): drop a gate 15 m ahead (06/05 byte 12, read from
+ * FPV Remote 3 start/stop, short press (under 0.8 s): drop a gate right where the drone is (06/05 byte 12, read from
  * what dji_glasses receives; the RC-to-drone path is not touched).
  * Safety: never touches display port 7 and never stops a DJI service.
  */
@@ -295,7 +295,7 @@ static void cmd_poll(int s) {
             course_save();
             printf("cmd clear: no gates\n");
         } else if (!strncmp(m, "drop", 4)) {
-            drop_gate(m[4] ? (float)atof(m + 5) : 15, "cmd");
+            drop_gate(m[4] ? (float)atof(m + 5) : 0, "cmd");
         } else {
             printf("cmd ?: %s\n", m);
         }
@@ -462,7 +462,7 @@ int main(int argc, char **argv) {
             g_pos_ok = position_at(t - delay, g_pos);
             cmd_poll(cs);
             if (autodrop > 0 && t - t0 > 5 && g_pos_ok && drop_gate(autodrop, "auto")) autodrop = 0;
-            if (g_btn_drop) { g_btn_drop = 0; drop_gate(15, "button"); }
+            if (g_btn_drop) { g_btn_drop = 0; drop_gate(0, "button"); } /* gate where the drone is now */
             nearest = draw_scene();
         } else {
             cmd_poll(cs);
