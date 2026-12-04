@@ -36,7 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../../g3view/src/g3hal.h"
+#include "g3hal.h"  /* copy of g3view/src/g3hal.h */
 #include "g3ar_core.h"
 
 #define NBUF 3
