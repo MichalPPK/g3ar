@@ -21,6 +21,8 @@
  * G3AR_BENCH=1 (indoors, no GPS): the drone stands at a made-up origin (real height and attitude), and
  * gates go to bench_course.txt, never to the real course.
  * G3AR_AUTODROP=<m>: drop one gate that far ahead 5 s into the run, so the USB cable can be pulled.
+ * FPV Remote 3 start/stop, short press (under 0.8 s): drop a gate 15 m ahead (06/05 byte 12, read from
+ * what dji_glasses receives; the RC-to-drone path is not touched).
  * Safety: never touches display port 7 and never stops a DJI service.
  */
 #include <errno.h>
@@ -104,6 +106,8 @@ static int g_qn, g_qhead, g_fn, g_fhead;
 static int g_fc_n, g_gim_n;
 static int g_have_origin;
 static int g_bench; /* G3AR_BENCH=1: no GPS needed, own course file */
+static int g_btn_down, g_btn_drop; /* RC start/stop: held now / a short press is waiting */
+static double g_btn_t;
 static double g_lat0, g_lon0, g_coslat0;
 static int g_have_off;
 static float g_yaw_off; /* world yaw = gimbal yaw + offset */
@@ -148,6 +152,12 @@ static void tele_poll(int s) {
             for (int i = 0; i < 4; i++) g_qs[g_qhead].q[i] = q[i] / m;
             if (g_qn < NS) g_qn++;
             g_gim_n++;
+        } else if (set == 6 && id == 5 && len >= 13 && n >= 24 + 13) {
+            /* FPV Remote 3: byte 12 bit 7 while start/stop is held; a short press drops a gate */
+            int down = (p[12] & 0x80) != 0;
+            if (down && !g_btn_down) g_btn_t = t;
+            if (!down && g_btn_down && t - g_btn_t < 0.8) g_btn_drop = 1;
+            g_btn_down = down;
         } else if (set == 3 && id == 0x43 && len >= 30 && n >= 24 + 30) {
             double lon, lat;
             int16_t v[7];
@@ -452,6 +462,7 @@ int main(int argc, char **argv) {
             g_pos_ok = position_at(t - delay, g_pos);
             cmd_poll(cs);
             if (autodrop > 0 && t - t0 > 5 && g_pos_ok && drop_gate(autodrop, "auto")) autodrop = 0;
+            if (g_btn_drop) { g_btn_drop = 0; drop_gate(15, "button"); }
             nearest = draw_scene();
         } else {
             cmd_poll(cs);

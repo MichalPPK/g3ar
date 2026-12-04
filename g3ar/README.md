@@ -95,20 +95,25 @@ through tilting the gimbal. So f = 814 px/rad and an 80 ms delay are about right
 - **Beep countdown:** every run starts with 9 short beeps and a long 10th (Rob looks after it) and ends
   with two beeps. The buzzer is `test_buzzer -c 2500 30 <ms>`; event0 on the Goggles 3 has no beeper.
 
-## In-flight drop button (FPV Remote 3, in progress)
+## In-flight drop button (FPV Remote 3, wired 2026-12-04)
 Rob flies the Avata 2 with the **FPV Remote 3**. Its stick packets pass through `dji_gfsk_agent` on
 the way to the drone, but restarting that service with a hook would drop the RC link, so the drop
 button is read from what `dji_glasses` already receives (the `g3arhook.so` tap):
 - **06/05 from the RC (src `030e0000`)**, 25 bytes, sent only on a change: **byte 12 = `0x80` while
   held**, `00` on release. Seen 2026-12-04 12:31 (`btn.txt`, strace).
-- Rob pressed start/stop 3 times, then record 3 times; 06/05 fired 5 times (9.4 to 15.9 s) and the
-  camera state (02/80, 02/dc) changed from 10 to 16 s. Not yet known whether both buttons set that bit.
-- **Next test** (Rob said later): 10 beeps, then start/stop only, 3 times. If it gives 3 events, start/stop
-  becomes "drop gate". Rob doesn't use start/stop in Manual mode; in Normal mode it does something,
-  so drops should only be taken from short presses and should be checked against the flight mode.
+- **Wired:** a short press (under 0.8 s) of start/stop drops a gate 15 m ahead (log line `button`).
+  Not tested yet.
+- Rob pressed start/stop 3 times, then record 3 times; 06/05 fired 5 times. Not yet known whether
+  record also sets that bit, so a record press may drop a gate too. Rob doesn't use start/stop in
+  Manual mode; in Normal mode it does something, so check against the flight mode before real flights.
 
-Still to do: G3Link Start / Drop / Clear / Stop buttons on the Thor (Rob: a pocket remote, no new app),
-gate pass detection and lap times, and the centipede.
+## Pocket control: G3Link on the Thor
+Goggles on the Thor's USB (instead of the laptop), Thor in a pocket. G3Link's second row of buttons:
+**AR start (10 min)** (runs `g3ar.sh 600`, with the 10-beep countdown), **Drop gate 15 m**,
+**Clear gates**, **AR stop** (SIGTERM to g3ar; the launcher then restores DJI's services and beeps twice),
+**AR log** (last 12 lines). Tap the USB permission dialog once when G3Link opens.
+
+Still to do: gate pass detection and lap times, and the centipede.
 
 ## Outdoor walk test (test card)
 The goggles are on a USB tether, but the drone link is wireless, so only the drone has to move.
