@@ -1,5 +1,9 @@
 # G3AR: AR race gates in the DJI Goggles 3
 
+![Gate 2 of a five-gate ring, drawn live in the DJI Goggles 3 feed at 176 ft, with the lap timer at the top and gate 3 off to the right](docs/gate2.jpg)
+
+*A frame from the goggles' own DVR recording: gate 2 dead ahead, gate 3 to the right, lap timer and next-gate distance at the top. DJI's HUD stays up underneath.*
+
 Virtual race gates drawn into the live feed of a **DJI Goggles 3** and flown through with a real
 **DJI Avata 2**. The gates are anchored to GPS positions, so they stay in place in the sky while you fly
 around them. There's a lap timer, a ghost of your best lap and an optional centipede to hunt down. The AR
