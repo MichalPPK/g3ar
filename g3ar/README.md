@@ -141,6 +141,10 @@ side (display plane, sockets, buzzer, recorder). The same core runs on the PC in
   splits the chain and the rear part turns round; the rest speed up. An arrow points to the nearest.
 - **Spotter map** (G3Link "Map"): a top-down view of the gates, the drone and the bugs, from
   `status.txt` twice a second. It holds one adb connection only while it is open.
+- **Gate size:** a course line can end with a size in metres (`lat lon height heading size`); without
+  it a gate is 4 m. Rob's ring (2026-12-04): 5 gates of 8 m, 400 ft across, 170 ft up, centred on his
+  house gate, fly clockwise from gate 1 at the north. In the replay, flying 4.5 m off the centres
+  still counted every 8 m gate and none of the 4 m ones.
 - G3Link's AR rows: start, drop here, drop 15 m ahead, clear, stop / Bugs!, reset lap, Map, AR log.
 
 ## Outdoor walk test (test card)

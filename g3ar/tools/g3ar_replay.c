@@ -85,8 +85,8 @@ int main(int argc, char **argv) {
         if (!fgets(ev, sizeof(ev), in)) { done = 1; te = tf + 1; }
         else if (ev[0] == '#' || ev[0] == '\n') continue;
         else if (!strncmp(ev, "g0 ", 3)) { /* a gate, no time: add it now */
-            float n, e, h, hd;
-            if (sscanf(ev, "g0 %f %f %f %f", &n, &e, &h, &hd) == 4) core_add_gate_ned(n, e, h, hd);
+            float n, e, h, hd, sz = 4;
+            if (sscanf(ev, "g0 %f %f %f %f %f", &n, &e, &h, &hd, &sz) >= 4) core_add_gate_ned(n, e, h, hd, sz);
             continue;
         } else if (sscanf(ev, "%*s %lf", &te) != 1) continue;
         if (!have) { tf = te; have = 1; }
@@ -130,8 +130,8 @@ int main(int argc, char **argv) {
             char m[128];
             if (sscanf(ev, "M %lf %127[^\n]", &te, m) == 2) core_cmd(te, m);
         } else if (!strcmp(tag, "g0")) {
-            float n, e, h, hd;
-            if (sscanf(ev, "g0 %f %f %f %f", &n, &e, &h, &hd) == 4) core_add_gate_ned(n, e, h, hd);
+            float n, e, h, hd, sz = 4;
+            if (sscanf(ev, "g0 %f %f %f %f %f", &n, &e, &h, &hd, &sz) >= 4) core_add_gate_ned(n, e, h, hd, sz);
         } /* P L K: results recorded on the goggles, recomputed here */
     }
     printf("replay: %d frames, %.1f s, %d beeps\n", frames, tf, g_beeps);

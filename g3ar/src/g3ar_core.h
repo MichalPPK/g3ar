@@ -13,7 +13,7 @@
 /* setup */
 void core_init(const char *course_path, int bench, int posfilter, float f_px_per_rad, double delay_s);
 void core_set_origin(double lat0, double lon0); /* replay: fix the origin before the first sample */
-void core_add_gate_ned(float n, float e, float h, float hdg_deg); /* replay: gates from a recording */
+void core_add_gate_ned(float n, float e, float h, float hdg_deg, float size_m); /* replay: recorded gates */
 
 /* inputs */
 void core_gimbal(double t, const float q[4]);

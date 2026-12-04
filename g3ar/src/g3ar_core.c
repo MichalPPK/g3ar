@@ -35,7 +35,7 @@
 
 #define NS 16            /* sample rings */
 #define MAXG 32          /* gates */
-#define GATE_HALF 2.0f   /* 4 m square */
+#define GATE_HALF 2.0f   /* default: 4 m square (a course line can give its own size) */
 #define MAX_TOP_M 61.0f  /* 200 ft */
 #define YAW_TAU 5.0      /* s, compass pull on the gimbal yaw */
 #define AIR_M 2.0f       /* m above take-off: airborne, the compass is trusted */
@@ -102,7 +102,7 @@ static void quat_mat(const float q[4], float R[3][3]) {
 }
 
 /* ---------------- course ---------------- */
-typedef struct { double lat, lon; float h, hdg; } gate_t;
+typedef struct { double lat, lon; float h, hdg, half; } gate_t; /* half: half the side, m */
 static gate_t g_gates[MAXG];
 static int g_ng;
 static const char *g_course;
@@ -119,7 +119,9 @@ static void course_load(void) {
     char line[160];
     while (g_ng < MAXG && fgets(line, sizeof(line), f)) {
         gate_t g;
-        if (line[0] == '#' || sscanf(line, "%lf %lf %f %f", &g.lat, &g.lon, &g.h, &g.hdg) != 4) continue;
+        float size = 2 * GATE_HALF;
+        if (line[0] == '#' || sscanf(line, "%lf %lf %f %f %f", &g.lat, &g.lon, &g.h, &g.hdg, &size) < 4) continue;
+        g.half = size > 1 && size < 30 ? size / 2 : GATE_HALF;
         g.hdg *= (float)M_PI / 180;
         g_gates[g_ng++] = g;
     }
@@ -128,9 +130,10 @@ static void course_load(void) {
 static void course_save(void) {
     FILE *f = fopen(g_course, "w");
     if (!f) { printf("cannot write %s\n", g_course); return; }
-    fprintf(f, "# g3ar course: lat lon (rad) height_m (above take-off) heading_deg\n");
+    fprintf(f, "# g3ar course: lat lon (rad) height_m (above take-off) heading_deg size_m\n");
     for (int i = 0; i < g_ng; i++)
-        fprintf(f, "%.10f %.10f %.1f %.1f\n", g_gates[i].lat, g_gates[i].lon, g_gates[i].h, g_gates[i].hdg * 180 / M_PI);
+        fprintf(f, "%.10f %.10f %.1f %.1f %.1f\n", g_gates[i].lat, g_gates[i].lon, g_gates[i].h, g_gates[i].hdg * 180 / M_PI,
+                2 * g_gates[i].half);
     fclose(f);
 }
 
@@ -149,12 +152,12 @@ void core_init(const char *course_path, int bench, int posfilter, float f, doubl
 void core_set_origin(double lat0, double lon0) {
     g_lat0 = lat0, g_lon0 = lon0, g_coslat0 = cos(lat0), g_have_origin = 1;
 }
-void core_add_gate_ned(float n, float e, float h, float hdg_deg) {
+void core_add_gate_ned(float n, float e, float h, float hdg_deg, float size) {
     if (g_ng >= MAXG) return;
     float c[3] = {n, e, -h};
     gate_t g;
     ned_to_ll(c, &g.lat, &g.lon);
-    g.h = h, g.hdg = hdg_deg * (float)M_PI / 180;
+    g.h = h, g.hdg = hdg_deg * (float)M_PI / 180, g.half = size > 1 ? size / 2 : GATE_HALF;
     g_gates[g_ng++] = g;
     race_reset(0);
 }
@@ -351,7 +354,8 @@ static int gate_crossed(int i) {
     float u = da / (da - db), x[3];
     for (int j = 0; j < 3; j++) x[j] = a[j] + (b[j] - a[j]) * u;
     float lat = x[0] * rt[0] + x[1] * rt[1], up = -x[2];
-    return fabsf(lat) < GATE_HALF + PASS_SLACK && fabsf(up) < GATE_HALF + PASS_SLACK;
+    float hf = g_gates[i].half;
+    return fabsf(lat) < hf + PASS_SLACK && fabsf(up) < hf + PASS_SLACK;
 }
 
 static void race_step(double t) {
@@ -418,6 +422,7 @@ static int drop_gate(double t, float ahead, const char *who) {
     ned_to_ll(c, &g.lat, &g.lon);
     g.h = h;
     g.hdg = atan2f(fe, fn);
+    g.half = GATE_HALF;
     g_gates[g_ng++] = g;
     course_save();
     race_reset(1);
@@ -434,7 +439,7 @@ static void rec_gates(void) {
     for (int i = 0; i < g_ng; i++) {
         float c[3];
         gate_c(i, c);
-        fprintf(g_rec, "g0 %.2f %.2f %.1f %.1f\n", c[0], c[1], g_gates[i].h, g_gates[i].hdg * 180 / M_PI);
+        fprintf(g_rec, "g0 %.2f %.2f %.1f %.1f %.1f\n", c[0], c[1], g_gates[i].h, g_gates[i].hdg * 180 / M_PI, 2 * g_gates[i].half);
     }
 }
 
@@ -673,13 +678,13 @@ static void draw_gates(double t, int *next_dist_m) {
         uint32_t col = flash ? 0xFFFFFFFFu : is_next ? 0xFF00FF40u : is_after ? 0xB000D838u : 0x6000B030u;
         int th = dist < 10 ? 11 : dist < 40 ? 9 : 6;
         if (!is_next && !flash) th = th * 2 / 3;
-        float hd = g_gates[gi].hdg, r[3] = {-sinf(hd), cosf(hd), 0}, k[4][3];
+        float hd = g_gates[gi].hdg, hf = g_gates[gi].half, r[3] = {-sinf(hd), cosf(hd), 0}, k[4][3];
         int sg[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
         for (int i = 0; i < 4; i++)
-            for (int j = 0; j < 3; j++) k[i][j] = c[j] + sg[i][0] * GATE_HALF * r[j] + (j == 2 ? sg[i][1] * GATE_HALF : 0);
+            for (int j = 0; j < 3; j++) k[i][j] = c[j] + sg[i][0] * hf * r[j] + (j == 2 ? sg[i][1] * hf : 0);
         for (int i = 0; i < 4; i++) seg3(k[i], k[(i + 1) % 4], th, col);
         /* number above the gate */
-        float top[3] = {c[0], c[1], c[2] - GATE_HALF - 0.8f};
+        float top[3] = {c[0], c[1], c[2] - hf - 0.8f};
         int u, v;
         if (dist > 3 && project(top, &u, &v)) {
             char s[4];
@@ -897,7 +902,8 @@ void core_status(double t) {
     for (int i = 0; i < g_ng; i++) {
         float c[3];
         gate_c(i, c);
-        fprintf(f, "G %d %.1f %.1f %.1f %.0f %d\n", i + 1, c[0], c[1], g_gates[i].h, g_gates[i].hdg * 180 / M_PI, i == g_next);
+        fprintf(f, "G %d %.1f %.1f %.1f %.0f %d %.1f\n", i + 1, c[0], c[1], g_gates[i].h, g_gates[i].hdg * 180 / M_PI,
+                i == g_next, 2 * g_gates[i].half);
     }
     for (int i = 0; g_cp_on && i < CP_N; i++) {
         if (!g_seg[i].alive) continue;
