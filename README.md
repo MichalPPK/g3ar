@@ -38,3 +38,7 @@ that already has the libs, or any other root adb you have).
 
 Flown outdoors on 2026-12-04: a 5-gate ring at 170 ft, laps timed, the HUD and the AR both in the
 DVR recording, live view on the Thor's second screen at about 7 fps.
+
+## License
+
+MIT, see `LICENSE`. It covers this code only: DJI's libraries and firmware stay DJI's.
