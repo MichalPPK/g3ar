@@ -1,44 +1,59 @@
-# G3AR (Thor app)
+# G3AR app (Android)
 
-AR sky gates over the DJI Goggles 3's live feed, run from the Thor's main screen. Split out of G3Link
-on 2026-12-04 so the AR has its own launcher icon. One screen; the Thor's second screen is left alone.
+Runs the AR gates from an Android device plugged into the goggles' USB port. Tested on an AYN Thor,
+which has two screens. On other devices it uses one screen.
 
-**Start AR** does the whole setup, each step only if needed:
-1. Root: if the goggles are in stock USB mode, sends DJI Assistant's handshake and the 07/64 root command
-   over the DUML interface, then waits for them to come back with root adb (runtime only; a goggles
-   restart undoes it).
-2. SELinux permissive: the same verified-kernel check as `..\reroot-goggles.ps1`. An unknown kernel or a
-   pointer mismatch means no write and no start.
-3. Deploy: pushes `g3ar`, `g3ar.sh` and `g3arhook.so` from the APK when their md5 differs. The course,
-   best lap and `flights\` on the goggles are kept.
-4. Start: `g3ar.sh 600` detached (10 beeps in the goggles, then 10 minutes of AR). It refuses if g3view,
-   g3st3d or g3ar already has the goggles' display.
+## Start AR
 
-The other buttons talk to the running g3ar (`g3ar cmd drop 0 | drop 15 | clear | bugs | race`). **Stop AR**
-kills g3ar, and `g3ar.sh` puts DJI's services back. The map polls `status.txt` twice a second while the
-app is in front, and lets go of the goggles' adb when it isn't (so Asymmetric's link can have it).
+**Start AR** does the whole setup, and skips any step that is already done:
 
-**Live view** shows what the pilot sees (drone video, DJI's HUD and the AR) from `g3cap` on the goggles:
-it dumps the display's writeback plane (plane 7, 1920x1080) into tmpfs, halves it and streams JPEGs over the
-app's adb link. On the Thor it runs by itself on the second screen while the app is open; on a one-screen
-device the **Live view** button swaps the map for it. About 7 frames a second (the driver's dump takes
-110-130 ms per frame), fine for watching, too slow and too late to fly from. Reading only the needed pixels
-straight from the display buffer could make it several times faster. Needs root adb (Start AR first).
+1. **Root.** If the goggles are in stock USB mode, it sends DJI Assistant's handshake and the 07/64
+   command over the DUML interface. The goggles reconnect with root adb. This lasts until the goggles
+   restart; nothing is written to flash.
+2. **SELinux permissive.** This happens only on kernels in a verified table (firmware 1300 and 1600). The
+   app checks the live enforcing word and two kernel pointers before writing a single byte with `devmem`.
+   On an unknown kernel or a mismatch it writes nothing and doesn't start.
+3. **Deploy.** It pushes `g3ar`, `g3ar.sh`, `g3arhook.so` and `g3cap` from the APK when their md5 differs.
+   The course, best lap and `flights/` on the goggles are kept.
+4. **Start.** It runs `g3ar.sh 600` detached: 10 beeps in the goggles, then 10 minutes of AR. It refuses
+   if another program already owns the goggles' display.
 
-There is no USB auto-launch filter: plugging in the goggles never pulls G3AR over Asymmetric.
+The other buttons control the running g3ar:
+
+| Button | What |
+|---|---|
+| Stop AR | Stops g3ar; `g3ar.sh` puts DJI's services back (two beeps) |
+| Drop HERE / Drop 15 m | Drops a gate where the drone is, or 15 m ahead of the camera |
+| Clear gates | Removes every gate |
+| Bugs! | Starts the centipede |
+| Reset lap | Starts the lap timing over |
+| Log | Shows the last lines of `g3ar.log` |
+
+The **spotter map** shows a top-down view of the gates, the drone and the bugs. It updates twice a second
+while the app is in front. The app lets go of the goggles' adb when it goes to the background.
+
+## Live view
+
+Shows what the pilot sees: drone video, DJI's HUD and the AR, streamed from `g3cap` on the goggles over
+the app's adb link. On a device with a second display (the Thor's lower screen) it runs there by itself
+while the app is open. On a one-screen device, the **Live view** button swaps the map for it. It runs at
+about 7 fps, which is fine for a spotter but too slow and too late to fly from. It needs root adb, so
+press Start AR first.
 
 ## Build and install
 
 ```
-pwsh -File g3arapp\build.ps1        # rebuilds ..\g3ar first, bundles its out\ files -> g3arapp\out\g3ar.apk
-adb -s e5615a53 install -r g3arapp\out\g3ar.apk
+pwsh -File g3arapp\build.ps1      # rebuilds ..\g3ar first and bundles its out\ files -> out\g3ar.apk
+adb install -r g3arapp\out\g3ar.apk
 ```
 
-The APK carries whatever `g3ar\src` holds at build time: rebuild after changing g3ar or `g3ar.sh`.
+The build uses only the Android SDK (aapt2, javac, d8, zipalign, apksigner), with no Gradle. It signs
+with a debug key it generates on the first build. The APK carries whatever `g3ar\src` holds at build time,
+so rebuild after any change there.
+
+There is no USB auto-launch filter: plugging in the goggles doesn't open the app by itself.
 
 ## Status
 
-- 2026-12-04: built, installed, opens on the Thor's main screen. The root/start path is the code G3Link
-  already ran from the Thor, but this app's run of it is not tested yet (goggles were on the PC).
-- Rebuilt with g3ar at 25d5b27: g3ar.sh stops dji_arhome before restarting dji_glasses, and DJI's HUD
-  stayed up in 5 of 5 linked test runs. Rob's next AR flight is the final check (`..\g3ar\README.md`).
+Flown on 2026-12-04 with an Avata 2, with AR controlled from the Thor: gate drops, laps and live view on
+the second screen. DJI's HUD stayed up for the whole flight.

@@ -1,202 +1,171 @@
-# g3ar: AR over the live DJI feed (spike, 2026-12-04)
+# g3ar: the goggles side
 
-Goal (Rob): fly a real **DJI Avata 2** through virtual sky gates (all under 200 ft / 61 m), and later
-shoot a centipede in the sky that breaks apart like the Asymmetric (StrikeSim) bugs. The gates are
-purely virtual, so absolute GPS error doesn't matter. What matters is that they stay put while the drone
-moves: smooth attitude, low lag and a correct camera model.
+Everything that runs on the DJI Goggles 3 (arm64, built with the NDK), and what we learned about the
+goggles to make it work. The Android app in `../g3arapp` deploys and drives these files. You can also
+run them by hand over root adb.
 
-## What the spike proved
+| File | What |
+|---|---|
+| `src/g3ar.c`, `src/g3ar_core.c` | `g3ar`, the AR renderer. The game logic and drawing live in `g3ar_core.c` with no DJI libraries, so the PC replay tool shares them. |
+| `src/g3arhook.c` | `g3arhook.so`: an LD_PRELOAD tap inside `dji_glasses` that copies telemetry to g3ar |
+| `src/g3ar.sh` | The launcher: hooks `dji_glasses`, runs g3ar, and **always** restores DJI's services afterwards |
+| `src/g3cap.c` | `g3cap`: a live-view grabber that streams the composed screen as JPEGs |
+| `src/g3ar_probe.c` | The first spike: a test square on plane 6 |
+| `src/g3hal.h` | Minimal declarations for DJI's display HAL (`libduml_hal.so`) |
+| `tools/` | Telemetry decoders, the flight replay, HUD checks, the dependency fetcher |
 
-**1. We can draw over the live feed.** The display has three layers on VOP 0:
+## Build
 
-| Plane | What | Order (higher is on top) | Owner |
+```
+pwsh -File tools\fetch_deps.ps1   # once: DJI's libs from your goggles + libjpeg-turbo -> ..\deps
+pwsh -File build.ps1              # -> out\g3ar, g3arhook.so, g3ar.sh, g3cap, g3ar_probe
+```
+
+`build.ps1` looks for its dependencies in `$env:G3AR_DEPS`, then `..\deps`, then `..\g3view`.
+
+## Run by hand
+
+Push `out\*` to `/data/local/tmp/g3ar` and `chmod 755` them, then:
+
+```
+sh g3ar.sh [seconds] [f_px_per_rad] [delay_ms]   # default 120 s, f = 814 px/rad, 80 ms
+sh g3ar.sh drop [metres]                          # drop a gate (no distance = where the drone is)
+sh g3ar.sh clear | bugs | race                    # clear gates, start the centipede, reset the lap
+```
+
+To keep it running after adb disconnects:
+`setsid sh g3ar.sh 600 </dev/null >/dev/null 2>&1 &`. A run starts with 9 short beeps and a long 10th, and
+ends with two beeps when DJI's normal screen is back. Log: `/data/local/tmp/g3ar/g3ar.log`.
+
+| Variable | Effect |
+|---|---|
+| `G3AR_AUTODROP=15` | Drops a gate 15 m ahead once GPS is good |
+| `G3AR_BENCH=1` | Indoors (no GPS): the drone stands at a made-up origin; gates go to `bench_course.txt` |
+| `G3AR_TEST=1` + `G3AR_NOHOOK=1` | Shows a test card and leaves `dji_glasses` alone (no telemetry) |
+| `G3AR_BEEPS=0` | Mutes the pass and lap chirps |
+| `G3AR_COURSE=file` | Uses another course file |
+| `G3AR_ORDER=late`, `G3AR_HOOKMODE=old` | Older start sequences, kept for A/B tests |
+
+## How it works
+
+### Display planes (VOP 0)
+
+| Plane | What | Z order | Owner |
 |---|---|---|---|
-| 4 | live video, NV12 | 0 | `dji_media_server` |
-| 6 | gfx1, ARGB, per-pixel alpha | 1 | `dji_arhome` (nearly idle) |
-| 5 | DJI UI / OSD, ARGB | 2 | `dji_glasses` |
+| 4 | live video, NV12 (stored tiled in the 1916x1080 mode) | 0 | `dji_media_server` |
+| 6 | gfx1, ARGB with per-pixel alpha | 1 | `dji_arhome` (nearly idle) |
+| 5 | DJI's UI / OSD, ARGB | 2 | `dji_glasses` |
+| 7 | writeback of the composed screen, linear BGRX 1920x1080 | - | read-only |
 
-- `src/g3ar_probe.c` took plane 6 with **only `dji_arhome` stopped**. `dji_glasses` and the video kept
-  running.
-- It drew a green square and a half-transparent bar at about 88 fps. Rob saw them in front of the live
-  Avata feed: "works perfect".
-- `dji_arhome` is restarted afterwards. What it does normally is not known yet; no visible loss so far.
-- **`/proc/display/plane` is not a reliable "is video live" check.** Plane 4 said "no input frame"
-  while Rob was watching live video.
+g3ar stops `dji_arhome` and takes plane 6, so the AR sits between the video and DJI's HUD at about
+100 fps. The goggles' DVR records the composed screen, so recordings include the AR.
+`/proc/display/plane` is not a reliable "is video live" check: plane 4 has reported "no input frame"
+while live video was showing.
 
-**2. Telemetry is on DJI's internal bus.** `dji_glasses` receives it over a unix socket (fd 10 at the
-time of the test) with `recvfrom`. Each frame has a 24-byte little-endian header:
+### Telemetry
+
+`dji_glasses` receives DJI's internal bus over a unix socket with `recvfrom`. `g3arhook.so` wraps
+`recvfrom` and forwards the messages g3ar needs to the abstract socket `@g3ar`. Every frame starts with
+a 24-byte little-endian header:
 
 `21 12 ad de` (magic) | u8[4] dst | u8[4] src | u32 seq | u16 cmd_id | u16 cmd_set | u32 payload length | payload
 
 | cmd_set/id | From | Rate | What |
 |---|---|---|---|
-| 03/43 | FC (`000e0000`) | 10 Hz | OSD general: lon, lat (double, rad), height (int16, 0.1 m), vgx/vgy/vgz (int16, 0.1 m/s), pitch/roll/yaw (int16, 0.1 deg) |
-| 04/05 | gimbal (`00040000`) | 10 Hz | unit quaternion w,x,y,z (4 floats at payload offset 24); its yaw frame differs from the FC's |
-| 03/44 | FC | 2 Hz | home point / more position (not decoded) |
+| 03/43 | FC (`000e0000`) | 10 Hz | OSD general: lon, lat (double, rad), height (int16, 0.1 m above take-off), vgx/vgy/vgz (int16, 0.1 m/s), pitch/roll/yaw (int16, 0.1 deg) |
+| 04/05 | gimbal (`00040000`) | 10 Hz | unit quaternion w,x,y,z (4 floats at payload offset 24) |
+| 06/05 | RC (`030e0000`) | on change | 25 bytes; byte 12 = `0x80` while start/stop (or record) is held |
+| 03/44 | FC | 2 Hz | home point and more position (not decoded) |
 | 0a/03 | `000e0000` | 20 Hz | unknown, 4 bytes |
 
-A capture of the whole bus with rates: `tools/bus_tally.py`. A decode of the FC and gimbal messages:
-`tools/telemetry_decode.py` (position as metres from the first fix only; never log coordinates).
+`tools/bus_tally.py` tallies the whole bus from a capture, and `tools/telemetry_decode.py` decodes the FC
+and gimbal messages. To capture:
+`timeout 8 strace -f -tt -p $(pidof dji_glasses) -e trace=recvfrom -xx -s 400 -o /data/local/tmp/st.txt`
 
-```
-adb -s 987654321ABCDEF shell 'timeout 8 strace -f -tt -p $(pidof dji_glasses) -e trace=recvfrom -xx -s 400 -o /data/local/tmp/st.txt'
-```
+The tap needs `dji_glasses` restarted with LD_PRELOAD. Init can't do that: its service has no setenv,
+and bind mounts fail with EINVAL on this kernel. So `g3ar.sh` starts the hooked copy by hand, made to look
+like init's copy: init's environment, the `dji_services` SELinux domain, its own session and
+oom_score_adj -1000. It stops `dji_arhome` **before** the restart. Stopping it after the restart sometimes
+cleared DJI's HUD about 10 s in. `tools/hud_check.sh` counts HUD pixels on plane 5 to check this.
 
-## Axis test by hand (2026-12-04, drone on the bench, props off)
+### Axes (measured on the bench, props off)
 
-| Movement | FC 03/43 | Gimbal 04/05 quaternion (as Euler) |
+| Movement | FC 03/43 | Gimbal 04/05 (as Euler) |
 |---|---|---|
-| Turn left about 100° and back | heading drops 108° → 8° → 115°: degrees, clockwise-positive like a compass | yaw tracks the FC within about 3° |
-| Nose down about 45° | pitch reaches −43°: nose down is negative | pitch stays at 0°: the tilt gimbal holds the camera level |
-| Roll left about 60°, then right (timed test, three times) | **left is negative** (−60°), right is positive (+54°) | roll matches within about 5°: the camera rolls with the body |
+| Yaw | degrees, clockwise-positive like a compass | tracks the FC within about 3° |
+| Nose down | negative pitch | stays at 0°: the tilt gimbal holds the camera level |
+| Roll left | negative | matches within about 5°: the camera rolls with the body |
 
-- **Draw AR from the gimbal quaternion, not the airframe attitude.** It is what the camera actually
-  points at: body pitch is cancelled out, while yaw and roll follow the body.
-- **Gimbal yaw and FC heading do not share a reference.** The offset was 83°, then about 0°, then about
-  250° in different captures. While the drone sat still, the FC heading once jumped 23° and the gimbal yaw
-  didn't move. So the FC heading is compass-referenced (north, but jumpy indoors) and the gimbal yaw is
-  gyro-referenced (smooth, arbitrary zero). Plan: use the gimbal quaternion for motion, and pull its yaw
-  offset slowly towards the FC heading (a complementary filter, time constant of a few seconds), so the
-  gates stay anchored to north and GPS.
-- Still to do: how the video horizon matches roll (Horizon Steady / RockSteady can level the picture
-  electronically), and the gimbal in Manual mode, where the camera may be locked to the body.
+- AR is drawn from the **gimbal quaternion**, because that is where the camera actually points.
+- Gimbal yaw is gyro-referenced: it's smooth but its zero is arbitrary. FC heading is compass-referenced:
+  it points north but jumps indoors. g3ar turns the gimbal yaw by an offset that is pulled towards the FC
+  heading with a 5 s time constant, so gates stay anchored to north and GPS. Samples with |pitch| > 60°
+  are skipped.
 
-## Live AR loop (2026-12-04, works on the bench)
+### Camera and position
 
-`g3ar.sh [seconds] [f_px_per_rad] [delay_ms]` (on the goggles, in `/data/local/tmp/g3ar`):
-1. restarts `dji_glasses` by hand with `g3arhook.so`, which wraps libc `recvfrom` and copies 03/43 and
-   04/05 to the abstract socket `@g3ar` (the UI blinks once);
-2. stops `dji_arhome` and runs `g3ar`, which draws a 4 m gate 20 m ahead (anchored where the camera
-   pointed at the first gimbal sample) and the horizon on plane 6 at 100 fps. The model is an
-   equidistant fisheye (f = 814 px/rad, 155° across the diagonal), and the attitude is drawn 80 ms in
-   the past, blended between the 10 Hz samples. A red square top-left means no gimbal data for 1 s;
-3. always restores stock `dji_glasses` and `dji_arhome`. It refuses to start while g3view, g3st3d or
-   g3ar is running.
+- Equidistant fisheye, f = 814 px/rad (155° across the diagonal). The attitude is drawn 80 ms in the
+  past and blended between the 10 Hz samples. A gate pinned on a real object held through fast pans and
+  gimbal tilts.
+- Position is NED metres from the first GPS fix, blended the same way. It runs on the FC velocities for up
+  to 0.2 s past the newest fix.
+- Coordinates are never logged. Logs and flight recordings hold metres from the first fix only.
 
-Rob (11:57): "it worked", the gate stayed level and slid sideways as he turned the drone.
-**Pinning test (12:10):** the gate was anchored on a real object, and it held through fast panning and
-through tilting the gimbal. So f = 814 px/rad and an 80 ms delay are about right as they are.
+### Game
 
-## Position-anchored gates (built 2026-12-04, bench-tested without GPS)
-- **Position:** NED metres from the first GPS fix (03/43 lat/lon/height), blended between the 10 Hz
-  fixes at the same 80 ms delay. Past the newest fix it runs on the FC velocities for up to 0.2 s
-  (assumed vgx/vgy/vgz = north/east/down; not yet checked).
-- **Yaw:** the gimbal quaternion turned by an offset that is pulled towards the FC compass heading with
-  a 5 s time constant. Samples with |pitch| > 60° are skipped.
-- **Gates:** 4 m squares, any number up to 32, in `course.txt` (lat lon in radians, height above
-  take-off, heading). They survive a restart. Logs print metres only.
-- **Drop:** `g3ar.sh drop [m]` places a gate m metres (default 15) ahead of the camera, level, facing
-  away from you, centre at the drone's height (at least 2 m). It is refused with no GPS, with the camera
-  straight up or down, or with the gate top above 61 m. `g3ar.sh clear` removes every gate.
-- **Indicators:** red square top-left = no gimbal data for 1 s; orange = no GPS position for 1.5 s.
-- **Bench mode** `G3AR_BENCH=1` (indoors, where the FC sends lat/lon 0): the drone stands at a made-up
-  origin with its real height and attitude, and gates go to `bench_course.txt`, never the real course.
-  12:19: a drop placed gate 1, 5 m ahead, and it was saved. Rob did not see that run.
-- **Beep countdown:** every run starts with 9 short beeps and a long 10th (Rob looks after it) and ends
-  with two beeps. The buzzer is `test_buzzer -c 2500 30 <ms>`; event0 on the Goggles 3 has no beeper.
+- **Course:** `course.txt` holds up to 32 gates, one per line: `lat lon height heading [size]` (radians,
+  metres above take-off). Size defaults to 4 m. The file survives restarts.
+- **Drop:** a gate goes at the given distance ahead of the camera, level, at the drone's height (at least
+  2 m). It is refused with no GPS, with the camera straight up or down, or with the gate top above 61 m.
+- **RC drop:** two short presses of start/stop within 0.8 s drop a gate where the drone is. Single presses
+  are ignored because the record button sets the same bit.
+- **Passes and laps:** a pass means crossing a gate's plane inside the square plus 1.5 m, in order. Gate 1
+  starts the lap, and going back through gate 1 after the others ends it. Each gate chirps; a lap ends with
+  two chirps, a best lap with three. The best lap and its path go to `course.txt.best`.
+- **HUD:** lap time and best, the next gate and its distance, bugs left, and height in feet (red over
+  180 ft). The next gate is bright with its number; the one after is medium and the rest are dim. An arrow
+  points to the next gate when it is off screen.
+- **Ghost:** a purple dot flies your best lap alongside you.
+- **Centipede** (`bugs`): 12 segments circle a 24 m loop 15 m ahead at your height (8 to 45 m). A segment
+  dies when you fly within 3 m of it, or when it stays in the centre crosshair (5.7° cone, 60 m) for 0.4 s.
+  Each kill splits the chain.
+- **Status:** `status.txt` (gates, drone, bugs) is written twice a second for the app's spotter map.
+- **Indicators:** a red square top-left means no gimbal data for 1 s; orange means no GPS for 1.5 s.
 
-## In-flight drop button (FPV Remote 3, wired 2026-12-04)
-Rob flies the Avata 2 with the **FPV Remote 3**. Its stick packets pass through `dji_gfsk_agent` on
-the way to the drone, but restarting that service with a hook would drop the RC link, so the drop
-button is read from what `dji_glasses` already receives (the `g3arhook.so` tap):
-- **06/05 from the RC (src `030e0000`)**, 25 bytes, sent only on a change: **byte 12 = `0x80` while
-  held**, `00` on release. Seen 2026-12-04 12:31 (`btn.txt`, strace).
-- **Wired:** a short press (under 0.8 s) of start/stop drops a gate **where the drone is** (log line
-  `button`). First walk (12:41) it dropped 15 m ahead: Rob walked to where he had pressed and the gate
-  was still ahead of him. The log shows GPS tracked the walk (about 10 m of movement, 10 Hz), so the
-  position is fine; it was the 15 m. `g3ar.sh drop` with no distance now means here as well.
-- Rob pressed start/stop 3 times, then record 3 times; 06/05 fired 5 times. Not yet known whether
-  record also sets that bit, so a record press may drop a gate too. Rob doesn't use start/stop in
-  Manual mode; in Normal mode it does something, so check against the flight mode before real flights.
+### Flight recorder and replay
 
-## Pocket control: G3Link on the Thor
-Goggles on the Thor's USB (instead of the laptop), Thor in a pocket. G3Link's second row of buttons:
-**AR start (10 min)** (runs `g3ar.sh 600`, with the 10-beep countdown), **Drop gate HERE**, **Drop 15 m ahead**,
-**Clear gates**, **AR stop** (SIGTERM to g3ar; the launcher then restores DJI's services and beeps twice),
-**AR log** (last 12 lines). Tap the USB permission dialog once when G3Link opens.
+Every run writes `flights/<date>-<time>.g3r`. It holds the gimbal quaternion, FC fixes in metres,
+button presses, commands, passes, laps and kills. On the PC:
 
-Still to do: gate pass detection and lap times, and the centipede.
+```
+pwsh -File tools\build_replay.ps1
+tools\out\g3ar_replay.exe flight.g3r --shot 30,60   # PPM frames over grey; --status for a summary
+python tools\synth_flight.py                        # a synthetic test flight
+```
 
-## Game layer (built 2026-12-04, replay-tested on the PC, not flown yet)
-The logic and drawing moved into `src/g3ar_core.c` (no DJI libraries); `src/g3ar.c` is the goggles
-side (display plane, sockets, buzzer, recorder). The same core runs on the PC in `tools/g3ar_replay`.
-- **Flight recorder:** every run writes `flights/<date>-<time>.g3r` on the goggles: gimbal quaternion,
-  FC fixes as metres from the first fix (never coordinates), button presses, commands, passes, laps and
-  bug kills. Pull one with `adb pull /data/local/tmp/g3ar/flights/...` and replay it:
-  `tools\out\g3ar_replay.exe flight.g3r --shot 30,60` (PPM frames over grey; build with
-  `toolsuild_replay.ps1`). `tools\synth_flight.py` makes a test flight: 3 dropped gates, 4 laps,
-  the centipede.
-- **Passes and laps:** a pass is the drone crossing a gate's plane inside the square plus 1.5 m (GPS
-  error), in order. Gate 1 starts the lap; back through gate 1 after the others ends it. A short
-  chirp per gate, two at the end of a lap, three for a best lap. The best lap and its path go to
-  `course.txt.best` (metres from gate 1); dropping or clearing gates forgets them. `G3AR_BEEPS=0` mutes.
-- **HUD:** a 5x7 font: lap time and best at the top, next gate and its distance, bugs left, and the
-  height in feet on the right (red over 180 ft).
-- **Next gate:** bright and thick with its number above; the one after is medium, the rest dim. An
-  arrow at the screen edge points to the next gate when it is out of view.
-- **Ghost:** a purple dot with a short trail flies your best lap alongside you.
-- **Centipede** (`g3ar.sh bugs`, or "Bugs!" on the Thor): 12 see-through segments circling a 24 m loop
-  that starts 15 m ahead, at your height (8 to 45 m), bobbing 1.5 m. A segment dies when you fly
-  within 3 m of it, or when it stays in the centre crosshair (5.7 deg cone, 60 m) for 0.4 s. Each kill
-  splits the chain and the rear part turns round; the rest speed up. An arrow points to the nearest.
-- **Spotter map** (G3Link "Map"): a top-down view of the gates, the drone and the bugs, from
-  `status.txt` twice a second. It holds one adb connection only while it is open.
-- **Gate size:** a course line can end with a size in metres (`lat lon height heading size`); without
-  it a gate is 4 m. Rob's ring (2026-12-04): 5 gates of 8 m, 400 ft across, 170 ft up, centred on his
-  house gate, fly clockwise from gate 1 at the north. In the replay, flying 4.5 m off the centres
-  still counted every 8 m gate and none of the 4 m ones.
-- G3Link's AR rows: start, drop here, drop 15 m ahead, clear, stop / Bugs!, reset lap, Map, AR log.
+### Live view (g3cap)
 
-## Outdoor walk test (test card)
-The goggles are on a USB tether, but the drone link is wireless, so only the drone has to move.
-Two ways (Rob, 12:27: "how am I supposed to run with the drone and have the tethered goggles on my face?"):
-- **A. Helper:** Rob sits at the laptop with the goggles on; a helper carries the drone (props off).
-- **B. No laptop:** start the run, then pull the USB cable. g3ar keeps running on the goggles until
-  the time is up (runtime root lasts until a restart); `G3AR_AUTODROP` places the gate by itself.
-
-Outdoors with a clear sky; props off.
-1. Power the drone and wait for GPS (DJI's OSD shows satellites, at least 10).
-2. Start, with the camera pointed along an open line:
-   `adb -s 987654321ABCDEF shell "cd /data/local/tmp/g3ar && G3AR_AUTODROP=15 setsid sh g3ar.sh 600 </dev/null >/dev/null 2>&1 &"`
-3. 10 beeps; after the 10th, about 9 s later (3 s for DJI's UI, then 5 s), a gate appears 15 m ahead.
-   No orange square means the GPS position is OK. For B, pull the cable now.
-4. Walk the drone to the gate and through it, then back. Questions: does it stay over the same spot on
-   the ground? Does it grow and shrink smoothly, or jump with the GPS? Does it drift as the drone turns
-   around (compass)?
-5. Lift the drone over your head: the gate should move down a little.
-6. Two beeps = the run is over and DJI's normal screen is back.
-Logs: `/data/local/tmp/g3ar/g3ar.log` (metres only).
-
-## Open, in order
-
-0. **DJI's HUD can vanish during an AR run (safety; likely fixed, needs a flight).** With the drone
-   linked, the restarted, hooked `dji_glasses` (it draws DJI's HUD on plane 5) sometimes cleared that
-   layer about 10 s in, until the run ended. Seen 2026-12-04 on Rob's flight and in 1 of 3
-   `tools/hud_ab.sh` runs, in both start modes; never in runs that leave `dji_glasses` alone. All of
-   those stopped `dji_arhome` *after* the restart. g3ar.sh now stops it *before* (`G3AR_ORDER=late` for
-   the old order): 5 of 5 linked runs kept the HUD for 60 s. Rob's next AR flight is the acceptance:
-   watch DJI's HUD the whole time. Measure with `tools/hud_check.sh` (white HUD pixels in the bottom
-   strip; 0 = gone). Init can't start the hooked copy itself (bind mounts fail with EINVAL here); the
-   longer-term fix is telemetry without restarting `dji_glasses`.
-1. **Video horizon and modes.** See the last bullet above.
-2. **Rate.** 10 Hz attitude is coarse for fast FPV turns. Check whether it speeds up when armed or
-   flying, and look for angular rates. Otherwise predict between samples, or measure rotation from the
-   video itself.
-3. ~~Live feed for our process~~: done (`g3arhook.so`).
-4. **Camera model.** Avata 2 field of view and fisheye curve; whether stabilisation (RockSteady /
-   Horizon Steady) is off.
-5. **Lag.** Line up telemetry time with video time (the UI reports about 77 ms display latency).
+`g3cap [max_fps 15] [quality 70] [half 1]` dumps plane 7 through `/proc/display/testcmd` into tmpfs. It
+halves the frame and writes `"G3CJ"` | u32 LE length | JPEG to stdout. The driver's dump takes
+110-130 ms per frame, so it reaches about 7 fps: fine for watching, too slow to fly from.
 
 ## Safety rules
 
-- Never stop `dji_glasses` or `dji_media_server` during a real flight. If g3ar crashes, the pilot
-  keeps DJI's normal view.
+- Never stop `dji_glasses` or `dji_media_server` during a real flight. If g3ar crashes, the pilot keeps
+  DJI's normal view, and `g3ar.sh` restores the stock services however g3ar ends.
 - Never disable display port 7 (DJI's picture uses it).
-- `duss_hal_display_close` takes `(dev, &inst)`, not `(inst)` as `g3view\src\g3hal.h` says. The
-  one-argument call crashed on exit.
-- First real flights: high, slow, open field, a spotter for line of sight, gates under 61 m.
+- `duss_hal_display_close` takes `(dev, &inst)`. The one-argument form crashes.
+- Only one program can draw to the display at a time. `g3ar.sh` refuses to start while another one is
+  running.
+- For first flights: go high and slow, in an open field, with a spotter for line of sight. Keep gates
+  under 61 m (200 ft).
 
-## Build
+## Open
 
-`pwsh -File build.ps1` builds `out\g3ar_probe` (NDK, links DJI's libs: `deps\g3libs` from `tools\fetch_deps.ps1`, or `..\g3view\g3libs`).
-Run on the goggles: stop `dji_arhome`, run `g3ar_probe 20 1`, then start `dji_arhome` again.
+- **Rate:** 10 Hz attitude is coarse for fast FPV turns. Check whether it speeds up when armed, or
+  predict between samples.
+- **Camera model:** measure the Avata 2's real lens curve, and the effect of RockSteady / Horizon Steady
+  on the horizon.
+- **Lag:** line up telemetry time with video time (the UI reports about 77 ms display latency).
+- **Telemetry without restarting `dji_glasses`.**
+- **Faster live view:** read the writeback buffer directly instead of through the dump command.
