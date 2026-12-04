@@ -9,13 +9,16 @@ A="${ADB:-/d/DJI Goggles 3/platform-tools/adb.exe}"; S=987654321ABCDEF; export M
 SECS=${1:-60}; shift || true
 MODES=${*:-old init}
 sh_() { "$A" -s $S shell "$1" | tr -d '\r'; }
+mkdir -p out; "$A" -s $S logcat -c; "$A" -s $S logcat -v time > out/ab.logcat 2>&1 &  # full log of the runs, on the PC
+LOGPID=$!; trap 'kill $LOGPID 2>/dev/null' EXIT
 for m in $MODES; do
   for i in $(seq 90); do [ -z "$(sh_ 'pidof g3ar' || true)" ] && break; sleep 1; done
   busy=$(sh_ 'pidof g3ar g3view g3st3d' || true)
   [ -z "$busy" ] || { echo "goggles busy ($busy), stop"; exit 1; }
-  hm=$([ "$m" = old ] && echo old || echo init)
+  # modes: old | init (start style, arhome stopped first; 5/5 runs kept the HUD) | late (init style, arhome stopped after, the 2026-12-04 order)
+  hm=$([ "$m" = old ] && echo old || echo init); ord=$([ "$m" = late ] && echo late || echo first)
   echo "== mode $m: before $(bash hud_check.sh ${m}_before | grep -o 'hud_pixels=[0-9]*')"
-  sh_ "cd /data/local/tmp/g3ar; G3AR_TEST=1 G3AR_BEEPS=0 G3AR_HOOKMODE=$hm setsid sh g3ar.sh $SECS </dev/null >/dev/null 2>&1 &"
+  sh_ "cd /data/local/tmp/g3ar; G3AR_TEST=1 G3AR_BEEPS=0 G3AR_HOOKMODE=$hm G3AR_ORDER=$ord setsid sh g3ar.sh $SECS </dev/null >/dev/null 2>&1 &"
   for i in $(seq 40); do [ -n "$(sh_ 'pidof g3ar' || true)" ] && break; sleep 1; done  # beeps + restart
   sleep 2
   sh_ "grep 'dji_glasses pid' /data/local/tmp/g3ar/g3ar.log | tail -1"
