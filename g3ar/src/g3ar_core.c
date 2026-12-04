@@ -845,9 +845,26 @@ static void indicators(double t) {
         for (int y = 40; y < 100; y++) for (int x = 110; x < 170; x++) g_px[y * W + x] = 0xFFFF9000u;
 }
 
+int g_testpat;
+/* G3AR_TEST: a fixed test card, no telemetry needed (does a recording or the display show plane 6?) */
+static void test_card(double t) {
+    uint32_t g = 0xFF00FF40u, y = 0xFFFFD000u;
+    int m = 40;
+    line(m, m, W - m, m, 8, g), line(W - m, m, W - m, H - m, 8, g);
+    line(W - m, H - m, m, H - m, 8, g), line(m, H - m, m, m, 8, g);
+    line(W / 2 - 60, H / 2, W / 2 + 60, H / 2, 4, g), line(W / 2, H / 2 - 60, W / 2, H / 2 + 60, 4, g);
+    const char *s1 = "AR TEST HUD";
+    text(W / 2 - text_w(10, s1) / 2, 140, 10, y, s1);
+    char s2[32];
+    snprintf(s2, sizeof(s2), "T %.1f", t);
+    text(W / 2 - text_w(6, s2) / 2, H - 220, 6, 0xFFFFFFFFu, s2);
+    float a = (float)fmod(t, 4.0) / 4 * 2 * (float)M_PI;
+    disc(W / 2 + (int)(300 * cosf(a)), H / 2 + (int)(300 * sinf(a)), 30, 0xFFFF3030u);
+}
 void core_frame(double t, uint32_t *px) {
     g_px = px;
     memset(g_px, 0, (size_t)W * H * 4);
+    if (g_testpat) { test_card(t); return; }
     float q[4], Rg[3][3];
     if (!attitude_at(t - g_delay, q)) { g_pos_ok = 0; indicators(t); return; }
     quat_mat(q, Rg);

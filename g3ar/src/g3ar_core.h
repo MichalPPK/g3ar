@@ -31,3 +31,4 @@ extern double g_rec_t0;            /* recorder times are relative to this */
 extern const char *g_status_path;  /* spotter file for the Thor map, or NULL */
 extern void (*core_beep)(int n);   /* n short chirps; NULL = silent */
 extern int g_fc_n, g_gim_n;
+extern int g_testpat;          /* draw a fixed test card instead of the AR */

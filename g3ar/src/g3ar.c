@@ -143,6 +143,7 @@ int main(int argc, char **argv) {
     double secs = argc > 1 && atof(argv[1]) > 0 ? atof(argv[1]) : 120;
     float f = argc > 2 && atof(argv[2]) > 0 ? (float)atof(argv[2]) : 814.f;
     double delay = (argc > 3 && argv[3][0] ? atof(argv[3]) : 80) / 1000.0;
+    g_testpat = getenv("G3AR_TEST") && atoi(getenv("G3AR_TEST")) > 0;
     int bench = getenv("G3AR_BENCH") && atoi(getenv("G3AR_BENCH")) > 0;
     int posfilter = !(getenv("G3AR_POSFILTER") && !atoi(getenv("G3AR_POSFILTER")));
     const char *course = getenv("G3AR_COURSE") ? getenv("G3AR_COURSE")

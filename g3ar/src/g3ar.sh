@@ -5,6 +5,7 @@
 # 2. dji_arhome is stopped so plane 6 is free (the live video and DJI's UI keep running).
 # 3. g3ar draws until the time is up, then stock dji_glasses and dji_arhome are restarted.
 # Flown since 2026-12-04 (high, slow, line of sight). If g3ar dies, the pilot keeps DJI's normal view.
+#   G3AR_NOHOOK=1 g3ar.sh ...  leave dji_glasses alone (no telemetry; with G3AR_TEST=1 for a test card)
 #   g3ar.sh drop [metres_ahead] | clear | bugs | race   (talk to a running g3ar)
 D=/data/local/tmp/g3ar
 LOG=$D/g3ar.log
@@ -22,7 +23,7 @@ beep() { test_buzzer -c 2500 30 $1 >/dev/null 2>&1; }
   i=1; while [ $i -le 9 ]; do beep 150; sleep 0.4; i=$((i+1)); done
   beep 700
   P=$(pidof dji_glasses)
-  if [ -z "$P" ] || ! grep -q g3arhook /proc/$P/maps 2>/dev/null; then
+  if [ -z "$G3AR_NOHOOK" ] && { [ -z "$P" ] || ! grep -q g3arhook /proc/$P/maps 2>/dev/null; }; then
     runcon u:r:init:s0 /system/bin/setprop ctl.stop dji_glasses
     sleep 1
     kill $(pidof dji_glasses) 2>/dev/null
@@ -36,9 +37,11 @@ beep() { test_buzzer -c 2500 30 $1 >/dev/null 2>&1; }
   $D/g3ar "$SECS" "$2" "$3"
   echo "g3ar exit $?"
   runcon u:r:init:s0 /system/bin/setprop ctl.start dji_arhome
-  kill $(pidof dji_glasses) 2>/dev/null
-  sleep 1
-  runcon u:r:init:s0 /system/bin/setprop ctl.start dji_glasses
+  if [ -z "$G3AR_NOHOOK" ]; then
+    kill $(pidof dji_glasses) 2>/dev/null
+    sleep 1
+    runcon u:r:init:s0 /system/bin/setprop ctl.start dji_glasses
+  fi
   sleep 2
   echo "=== $(date +%T) restored: glasses=$(getprop init.svc.dji_glasses) arhome=$(getprop init.svc.dji_arhome)"
   # end of test: two low beeps
