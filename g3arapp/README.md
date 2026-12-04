@@ -33,5 +33,5 @@ The APK carries whatever `g3ar\src` holds at build time: rebuild after changing 
 
 - 2026-12-04: built, installed, opens on the Thor's main screen. The root/start path is the code G3Link
   already ran from the Thor, but this app's run of it is not tested yet (goggles were on the PC).
-- Rebuilt with g3ar at 5ef3c65 (init-like hooked start). DJI's HUD can still vanish during an AR run
-  (`..\g3ar\README.md`, Open item 0): don't rely on it in flight until that is fixed.
+- Rebuilt with g3ar at 25d5b27: g3ar.sh stops dji_arhome before restarting dji_glasses, and DJI's HUD
+  stayed up in 5 of 5 linked test runs. Rob's next AR flight is the final check (`..\g3ar\README.md`).
