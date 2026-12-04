@@ -99,16 +99,23 @@ Still to do: an in-flight button for the drop (which controller does Rob fly: RC
 pass detection and lap times, and the centipede.
 
 ## Outdoor walk test (test card)
-Outdoors with a clear sky; goggles on, the drone in your hands, props off, the laptop on USB to the
-goggles.
+The goggles are on a USB tether, but the drone link is wireless, so only the drone has to move.
+Two ways (Rob, 12:27: "how am I supposed to run with the drone and have the tethered goggles on my face?"):
+- **A. Helper:** Rob sits at the laptop with the goggles on; a helper carries the drone (props off).
+- **B. No laptop:** start the run, then pull the USB cable. g3ar keeps running on the goggles until
+  the time is up (runtime root lasts until a restart); `G3AR_AUTODROP` places the gate by itself.
+
+Outdoors with a clear sky; props off.
 1. Power the drone and wait for GPS (DJI's OSD shows satellites, at least 10).
-2. On the laptop:
-   `adb -s 987654321ABCDEF shell "cd /data/local/tmp/g3ar && setsid sh g3ar.sh 300 </dev/null >/dev/null 2>&1 &"`
-3. 10 beeps; after the 10th, check that there is no orange square (GPS position OK).
-4. Point the camera along an open line and run `adb -s 987654321ABCDEF shell "sh /data/local/tmp/g3ar/g3ar.sh drop 15"`.
-5. Walk to the gate and through it, then back. Questions: does it stay over the same spot on the ground?
-   Does it grow and shrink smoothly, or jump with the GPS? Does it drift as you turn around (compass)?
-6. Raise the drone over your head: the gate should move down a little.
+2. Start, with the camera pointed along an open line:
+   `adb -s 987654321ABCDEF shell "cd /data/local/tmp/g3ar && G3AR_AUTODROP=15 setsid sh g3ar.sh 600 </dev/null >/dev/null 2>&1 &"`
+3. 10 beeps; after the 10th, about 9 s later (3 s for DJI's UI, then 5 s), a gate appears 15 m ahead.
+   No orange square means the GPS position is OK. For B, pull the cable now.
+4. Walk the drone to the gate and through it, then back. Questions: does it stay over the same spot on
+   the ground? Does it grow and shrink smoothly, or jump with the GPS? Does it drift as the drone turns
+   around (compass)?
+5. Lift the drone over your head: the gate should move down a little.
+6. Two beeps = the run is over and DJI's normal screen is back.
 Logs: `/data/local/tmp/g3ar/g3ar.log` (metres only).
 
 ## Open, in order

@@ -20,6 +20,7 @@
  * Indicators top-left: red = no gimbal data for 1 s, orange = no GPS position for 1.5 s.
  * G3AR_BENCH=1 (indoors, no GPS): the drone stands at a made-up origin (real height and attitude), and
  * gates go to bench_course.txt, never to the real course.
+ * G3AR_AUTODROP=<m>: drop one gate that far ahead 5 s into the run, so the USB cable can be pulled.
  * Safety: never touches display port 7 and never stops a DJI service.
  */
 #include <errno.h>
@@ -161,12 +162,8 @@ static void tele_poll(int s) {
                 if (!g_have_off) g_yaw_off = meas, g_have_off = 1;
                 else g_yaw_off = wrapf(g_yaw_off + (float)(1 - exp(-0.1 / YAW_TAU)) * wrapf(meas - g_yaw_off));
             }
-            if (fabs(lat) < 1e-6 && fabs(lon) < 1e-6) { /* no GPS fix */
-                if (!g_bench) continue;
-                lat = lon = 0; /* bench: stand at a made-up origin, height and attitude stay real */
-            } else if (g_bench) {
-                continue; /* bench mode never mixes in real positions */
-            }
+            if (g_bench) lat = lon = 0; /* bench: always stand at a made-up origin, fix or not */
+            else if (fabs(lat) < 1e-6 && fabs(lon) < 1e-6) continue; /* no GPS fix */
             if (!g_have_origin) g_lat0 = lat, g_lon0 = lon, g_coslat0 = cos(lat), g_have_origin = 1;
             g_fhead = (g_fhead + 1) % NS;
             fsample *f = &g_fs[g_fhead];
@@ -256,6 +253,28 @@ static float g_R[3][3]; /* body (camera) to world (NED), current frame */
 static float g_pos[3];  /* drone NED, current frame */
 static int g_pos_ok;
 
+/* place a gate `ahead` metres in front of the camera, level, facing away; 1 on success */
+static int drop_gate(float ahead, const char *who) {
+    if (!g_pos_ok || !g_have_origin) { printf("%s drop: no GPS position yet, not dropped\n", who); return 0; }
+    if (g_ng >= MAXG) { printf("%s drop: course full (%d)\n", who, MAXG); return 0; }
+    float fn = g_R[0][0], fe = g_R[1][0], fl = sqrtf(fn * fn + fe * fe);
+    if (fl < 0.2f) { printf("%s drop: camera points straight up or down, not dropped\n", who); return 0; }
+    fn /= fl, fe /= fl;
+    float h = -g_pos[2];
+    if (h < GATE_HALF) h = GATE_HALF; /* never below the take-off level */
+    if (h + GATE_HALF > MAX_TOP_M) { printf("%s drop: gate top would be over %.0f m, not dropped\n", who, MAX_TOP_M); return 0; }
+    float c[3] = {g_pos[0] + ahead * fn, g_pos[1] + ahead * fe, -h};
+    gate_t g;
+    ned_to_ll(c, &g.lat, &g.lon);
+    g.h = h;
+    g.hdg = atan2f(fe, fn);
+    g_gates[g_ng++] = g;
+    course_save();
+    printf("%s drop: gate %d, %.0f m ahead, centre %.1f m up, heading %.0f deg\n", who, g_ng, ahead, h,
+           g.hdg * 180 / M_PI);
+    return 1;
+}
+
 static void cmd_poll(int s) {
     char m[128];
     ssize_t n;
@@ -266,25 +285,7 @@ static void cmd_poll(int s) {
             course_save();
             printf("cmd clear: no gates\n");
         } else if (!strncmp(m, "drop", 4)) {
-            float ahead = 15;
-            if (m[4]) ahead = (float)atof(m + 5);
-            if (!g_pos_ok || !g_have_origin) { printf("cmd drop: no GPS position yet, not dropped\n"); continue; }
-            if (g_ng >= MAXG) { printf("cmd drop: course full (%d)\n", MAXG); continue; }
-            float fn = g_R[0][0], fe = g_R[1][0], fl = sqrtf(fn * fn + fe * fe);
-            if (fl < 0.2f) { printf("cmd drop: camera points straight up or down, not dropped\n"); continue; }
-            fn /= fl, fe /= fl;
-            float h = -g_pos[2];
-            if (h < GATE_HALF) h = GATE_HALF; /* never below the take-off level */
-            if (h + GATE_HALF > MAX_TOP_M) { printf("cmd drop: gate top would be over %.0f m, not dropped\n", MAX_TOP_M); continue; }
-            float c[3] = {g_pos[0] + ahead * fn, g_pos[1] + ahead * fe, -h};
-            gate_t g;
-            ned_to_ll(c, &g.lat, &g.lon);
-            g.h = h;
-            g.hdg = atan2f(fe, fn);
-            g_gates[g_ng++] = g;
-            course_save();
-            printf("cmd drop: gate %d, %.0f m ahead, centre %.1f m up, heading %.0f deg\n", g_ng, ahead, h,
-                   g.hdg * 180 / M_PI);
+            drop_gate(m[4] ? (float)atof(m + 5) : 15, "cmd");
         } else {
             printf("cmd ?: %s\n", m);
         }
@@ -429,6 +430,8 @@ int main(int argc, char **argv) {
     printf("g3ar: plane 6, f %.0f px/rad, delay %.0f ms, %d gates in course%s\n", g_f, delay * 1000, g_ng,
            g_bench ? " (BENCH: no GPS, fixed origin)" : "");
 
+    /* G3AR_AUTODROP=<m>: drop one gate that far ahead 5 s in (no laptop needed after start) */
+    float autodrop = getenv("G3AR_AUTODROP") ? (float)atof(getenv("G3AR_AUTODROP")) : 0;
     double t0 = now_s(), last = t0;
     int cur = 0, frames = 0;
     float nearest = -1;
@@ -448,6 +451,7 @@ int main(int argc, char **argv) {
             }
             g_pos_ok = position_at(t - delay, g_pos);
             cmd_poll(cs);
+            if (autodrop > 0 && t - t0 > 5 && g_pos_ok && drop_gate(autodrop, "auto")) autodrop = 0;
             nearest = draw_scene();
         } else {
             cmd_poll(cs);
