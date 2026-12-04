@@ -16,10 +16,11 @@ function Run($exe) {
     if ($LASTEXITCODE) { throw "$exe failed ($LASTEXITCODE)" }
 }
 
-# bundle the goggles side (g3ar, g3ar.sh, g3arhook.so; rebuilt by ..\g3ar\build.ps1) as APK assets
+# bundle the goggles side (g3ar, g3ar.sh, g3arhook.so, g3cap; rebuilt by ..\g3ar\build.ps1) as APK assets
 & "$here\..\g3ar\build.ps1" | Out-Null
+Remove-Item -Recurse -Force "$here\assets" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$here\assets" | Out-Null
-Copy-Item "$here\..\g3ar\out\g3ar", "$here\..\g3ar\out\g3ar.sh", "$here\..\g3ar\out\g3arhook.so" "$here\assets\" -Force
+foreach ($f in 'g3ar', 'g3ar.sh', 'g3arhook.so', 'g3cap') { Copy-Item "$here\..\g3ar\out\$f" "$here\assets\" -Force }
 
 Run "$bt\aapt2.exe" link -I $jar --manifest "$here\AndroidManifest.xml" `
     --java "$o\gen" -o "$o\base.apk" --min-sdk-version 26 --target-sdk-version 33 -A "$here\assets"

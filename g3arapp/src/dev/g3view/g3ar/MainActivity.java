@@ -88,6 +88,12 @@ public class MainActivity extends Activity {
             final String cmd = c[1];
             row.addView(button(c[0], Color.rgb(40, 60, 80), v -> run(cmd)), new LinearLayout.LayoutParams(0, 150, 1f));
         }
+        // Thor: live view goes on its second screen by itself. One screen: a button swaps map and live view.
+        android.hardware.display.DisplayManager dm = (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
+        android.view.Display[] pres = dm.getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
+        secondScreen = pres.length > 0 ? pres[0] : null;
+        if (secondScreen == null)
+            row.addView(button("Live view", Color.rgb(90, 60, 120), v -> toggleLiveHere()), new LinearLayout.LayoutParams(0, 150, 1f));
         Button logB = button("Log", Color.rgb(40, 40, 40), v -> toggleLog());
         row.addView(logB, new LinearLayout.LayoutParams(0, 150, 0.6f));
         col.addView(row);
@@ -95,6 +101,9 @@ public class MainActivity extends Activity {
         FrameLayout body = new FrameLayout(this);
         map = new SpotterView(this);
         body.addView(map, new FrameLayout.LayoutParams(-1, -1));
+        liveHere = new LiveView(this);
+        liveHere.setVisibility(View.GONE);
+        body.addView(liveHere, new FrameLayout.LayoutParams(-1, -1));
         logView = new TextView(this);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setTextSize(12);
@@ -129,10 +138,95 @@ public class MainActivity extends Activity {
         super.onResume();
         alive = true;
         new Thread(this::pollLoop, "g3ar-poll").start();
+        if (secondScreen != null) {
+            presentation = new android.app.Presentation(this, secondScreen);
+            liveSecond = new LiveView(presentation.getContext());
+            presentation.setContentView(liveSecond);
+            try {
+                presentation.show();
+                startLive(liveSecond);
+            } catch (WindowManager.InvalidDisplayException e) {
+                log("second screen not available: " + e.getMessage());
+                presentation = null;
+            }
+        } else if (liveHere.getVisibility() == View.VISIBLE) {
+            startLive(liveHere);
+        }
+    }
+
+    // ---------------------------------------------------------------- live view (g3cap stream)
+
+    private android.view.Display secondScreen;
+    private android.app.Presentation presentation;
+    private LiveView liveHere, liveSecond;
+    private volatile LiveView liveTarget;
+    private volatile int liveGen;
+
+    private void toggleLiveHere() {
+        boolean on = liveHere.getVisibility() != View.VISIBLE;
+        liveHere.setVisibility(on ? View.VISIBLE : View.GONE);
+        map.setVisibility(on ? View.GONE : View.VISIBLE);
+        if (on) startLive(liveHere); else stopLive();
+    }
+
+    private void startLive(LiveView v) {
+        liveTarget = v;
+        final int gen = ++liveGen;
+        new Thread(() -> liveLoop(v, gen), "g3ar-live").start();
+    }
+
+    private void stopLive() {
+        liveGen++;
+        liveTarget = null;
+    }
+
+    /** Keep a g3cap stream running into v while this generation is current; reconnects as needed. */
+    private void liveLoop(LiveView v, int gen) {
+        while (alive && gen == liveGen) {
+            if (usbState() != Usb.ADB) {
+                v.clear();
+                v.setNote(usbState() == Usb.NONE ? "Live view: goggles not connected" : "Live view: tap Start AR to root the goggles first");
+                sleepMs(1000);
+                continue;
+            }
+            AdbUsb.Stream s = null;
+            final boolean[] ended = {false};
+            try {
+                synchronized (adbLock) {
+                    sh("true", 3000); // opens the shared connection
+                    Goggles.ensure(adb, getAssets(), "g3cap");
+                    v.setNote("Live view: starting");
+                    s = adb.listen("exec:sh -c '" + Goggles.DIR + "/g3cap 15 70 1 2>/dev/null'", d -> {
+                        if (d == null) ended[0] = true; else v.feed(d);
+                    });
+                }
+                while (alive && gen == liveGen && !ended[0]) {
+                    synchronized (adbLock) {
+                        if (adb == null) break;
+                        adb.pump(200);
+                    }
+                    sleepMs(1); // let the poller and the buttons in
+                }
+            } catch (Exception e) {
+                v.setNote("Live view: " + e.getMessage());
+                closeAdb();
+                sleepMs(1000);
+            } finally {
+                synchronized (adbLock) { if (adb != null && s != null) adb.unlisten(s); }
+            }
+            if (ended[0]) sleepMs(500); // g3cap exited (30 min limit or killed): start a new one
+        }
+        v.clear();
+    }
+
+    private static void sleepMs(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) { }
     }
 
     @Override protected void onPause() {
-        alive = false; // the poller lets go of the goggles' adb, so Asymmetric's link can have it
+        alive = false; // the poller and live view let go of the goggles' adb, so Asymmetric's link can have it
+        stopLive();
+        if (presentation != null) { presentation.dismiss(); presentation = null; }
         super.onPause();
     }
 

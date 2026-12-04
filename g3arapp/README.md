@@ -18,6 +18,13 @@ The other buttons talk to the running g3ar (`g3ar cmd drop 0 | drop 15 | clear |
 kills g3ar, and `g3ar.sh` puts DJI's services back. The map polls `status.txt` twice a second while the
 app is in front, and lets go of the goggles' adb when it isn't (so Asymmetric's link can have it).
 
+**Live view** shows what the pilot sees (drone video, DJI's HUD and the AR) from `g3cap` on the goggles:
+it dumps the display's writeback plane (plane 7, 1920x1080) into tmpfs, halves it and streams JPEGs over the
+app's adb link. On the Thor it runs by itself on the second screen while the app is open; on a one-screen
+device the **Live view** button swaps the map for it. About 7 frames a second (the driver's dump takes
+110-130 ms per frame), fine for watching, too slow and too late to fly from. Reading only the needed pixels
+straight from the display buffer could make it several times faster. Needs root adb (Start AR first).
+
 There is no USB auto-launch filter: plugging in the goggles never pulls G3AR over Asymmetric.
 
 ## Build and install

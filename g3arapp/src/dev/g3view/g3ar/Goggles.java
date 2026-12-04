@@ -25,7 +25,7 @@ final class Goggles {
     static final int VID = 0x2CA3, PID = 0x0020;
     static final String DIR = "/data/local/tmp/g3ar";
     /** pushed from the APK's assets on every start (course.txt, .best and flights/ on the goggles are kept) */
-    static final String[] FILES = {"g3ar", "g3ar.sh", "g3arhook.so"};
+    static final String[] FILES = {"g3ar", "g3ar.sh", "g3arhook.so", "g3cap"};
 
     /** kernel release -> {selinux_state phys, expected avc VA, expected ss VA}; from /dev/mem kallsyms dumps. */
     static final Map<String, String[]> KNOWN = new HashMap<>();
@@ -146,8 +146,18 @@ final class Goggles {
             adb.push(b, DIR + "/" + name, 0100755);
             pushed++;
         }
-        adb.shell("chmod 755 " + DIR + "/g3ar " + DIR + "/g3ar.sh", 5000); // this adbd ignores the SEND mode
+        adb.shell("chmod 755 " + DIR + "/g3ar " + DIR + "/g3ar.sh " + DIR + "/g3cap", 5000); // this adbd ignores the SEND mode
         log.log(pushed == 0 ? "g3ar already up to date on the goggles" : "pushed " + pushed + " file(s) to the goggles");
+    }
+
+    /** Push one file from the APK if it differs (live view needs only g3cap). */
+    static void ensure(AdbUsb adb, AssetManager am, String name) throws IOException {
+        byte[] b = asset(am, name);
+        String have = adb.shell("md5sum " + DIR + "/" + name + " 2>/dev/null", 5000).trim();
+        if (have.startsWith(md5(b))) return;
+        adb.shell("mkdir -p " + DIR, 5000);
+        adb.push(b, DIR + "/" + name, 0100755);
+        adb.shell("chmod 755 " + DIR + "/" + name, 5000);
     }
 
     static String md5(byte[] b) {

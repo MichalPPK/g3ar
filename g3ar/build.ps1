@@ -17,6 +17,10 @@ foreach ($b in 'g3ar_probe', 'g3ar') {
 }
 & $cc -O2 -Wall -std=c11 -D_GNU_SOURCE -shared -fPIC -o "$here\out\g3arhook.so" "$here\src\g3arhook.c" -ldl
 if ($LASTEXITCODE) { throw "build g3arhook failed ($LASTEXITCODE)" }
+# live view grabber for the G3AR app (static libjpeg-turbo from ..\g3view\jpeg)
+& $cc -O2 -s -Wall -std=c11 -D_GNU_SOURCE "-I$here\..\g3view\jpeg\include" -o "$here\out\g3cap" "$here\src\g3cap.c" `
+    "$here\..\g3view\jpeg\lib\libturbojpeg.a"
+if ($LASTEXITCODE) { throw "build g3cap failed ($LASTEXITCODE)" }
 $t = [IO.File]::ReadAllText("$here\src\g3ar.sh").Replace("`r`n", "`n")
 [IO.File]::WriteAllText("$here\out\g3ar.sh", $t)
 Get-Item "$here\out\*" | Select-Object Name, Length

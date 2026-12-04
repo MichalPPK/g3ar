@@ -100,6 +100,7 @@ final class AdbUsb {
         byte[] tmp = new byte[Math.max(n, 16384)];
         while (off < n) {
             int r = conn.bulkTransfer(in, tmp, 0, tmp.length, timeout);
+            if (r < 0 && off == 0 && n == 24) throw new Idle(); // no message started: still in sync
             if (r < 0) throw new IOException("bulk IN failed/timeout after " + off + "/" + n + " B");
             int take = Math.min(r, n - off);
             System.arraycopy(tmp, 0, buf, off, take);
@@ -108,7 +109,57 @@ final class AdbUsb {
         return buf;
     }
 
+    /**
+     * Next message for a caller. Messages for a listening stream (see listen) are handled here on the way:
+     * OKAYed, handed to its sink, and never returned, so a live video stream keeps flowing while
+     * shell commands run on the same connection.
+     */
     Msg recv(int timeout) throws IOException {
+        while (true) {
+            Msg m = recvRaw(timeout);
+            if (m.cmd == A_CNXN || !route(m)) return m;
+        }
+    }
+
+    /** Wait up to timeout for one message and route it to a listener; anything else is dropped. */
+    void pump(int timeout) throws IOException {
+        try { route(recvRaw(timeout)); } catch (Idle e) { /* quiet link: nothing to route yet */ }
+    }
+
+    /** No message started within the timeout (the link is fine, just quiet). */
+    static final class Idle extends IOException {
+        Idle() { super("no ADB message within the timeout"); }
+    }
+
+    private final java.util.Map<Integer, DataSink> listeners = new java.util.HashMap<>();
+
+    private boolean route(Msg m) throws IOException {
+        DataSink sink = listeners.get(m.arg1);
+        if (sink == null) return false;
+        if (m.cmd == A_WRTE) {
+            send(A_OKAY, m.arg1, m.arg0, null);
+            sink.onData(m.data);
+        } else if (m.cmd == A_CLSE) {
+            listeners.remove(m.arg1);
+            sink.onData(null); // end of stream
+        }
+        return true;
+    }
+
+    /** OPEN a service (e.g. "exec:..." for raw binary output) whose data all goes to sink; null = end. */
+    Stream listen(String service, DataSink sink) throws IOException {
+        Stream s = open(service, 5000);
+        listeners.put(s.local, sink);
+        return s;
+    }
+
+    void unlisten(Stream s) {
+        if (s == null) return;
+        listeners.remove(s.local);
+        closeStream(s);
+    }
+
+    private Msg recvRaw(int timeout) throws IOException {
         ByteBuffer h = ByteBuffer.wrap(readExactly(24, timeout)).order(ByteOrder.LITTLE_ENDIAN);
         Msg m = new Msg();
         m.cmd = h.getInt();
