@@ -2,10 +2,10 @@
 # A/B the hooked dji_glasses start against DJI's HUD: runs g3ar.sh (test card) once per mode and samples
 # the HUD (tools/hud_check.sh) every few seconds during and after each run.
 #   tools/hud_ab.sh [seconds_per_run] [modes...]     default: 60 old init
-# A goggles test: g3ar.sh beeps 10x first. Ask Rob before running it.
+# A goggles test: g3ar.sh beeps 10x first. Run it on the bench, never during a flight.
 set -e
 cd "$(dirname "$0")"
-A="${ADB:-/d/DJI Goggles 3/platform-tools/adb.exe}"; S=987654321ABCDEF; export MSYS_NO_PATHCONV=1
+A="${ADB:-adb}"; S="${G3_SERIAL:?set G3_SERIAL to the goggles adb serial (adb devices)}"; export MSYS_NO_PATHCONV=1
 SECS=${1:-60}; shift || true
 MODES=${*:-old init}
 sh_() { "$A" -s $S shell "$1" | tr -d '\r'; }

@@ -21,7 +21,7 @@ gives you buttons, a spotter map and a live view of what the pilot sees.
 
 - **DJI Goggles 3** on firmware 1300 or 1600. The SELinux step only accepts kernels it has verified.
 - **DJI Avata 2** (the only drone tested). Gates need its GPS.
-- **DJI FPV Remote 3**, optional, to drop gates in flight by double-tapping start/stop.
+- **DJI FPV Remote 3**, optional, to drop gates in flight with one short press of start/stop.
 - An **Android device with USB host** (Android 8+) and a USB-C cable to the goggles. Tested on a
   two-screen Android 13 handheld with a Qualcomm QCS8550 (Snapdragon 8 Gen 2 class); its second screen
   shows the live view.
@@ -31,7 +31,11 @@ gives you buttons, a spotter map and a live view of what the pilot sees.
 1. Plug the goggles into the Android device, open G3AR and press **Start AR**.
 2. Ten beeps in the goggles. After the tenth, the AR comes up for 10 minutes.
 3. Fly to where you want a gate and press **Drop HERE** (or **Drop 15 m** for a gate ahead). You can also
-   double-tap start/stop on the FPV Remote 3. The gates are saved for next time.
+   give start/stop on the FPV Remote 3 **one** short press. The gates are saved for next time.
+
+   > **Never double-press start/stop in flight.** In Manual mode a double press is DJI's motor start/stop.
+   > Copies of G3AR taken from this repo before 2026-12-06 dropped a gate on a double tap: update, and drop
+   > gates with a single press or from the app.
 4. Fly through gate 1 to start a lap, then the gates in order and back through gate 1. A best lap
    leaves a ghost to race. **Bugs!** starts the centipede.
 5. Press **Stop AR**, or let the time run out. Two beeps mean DJI's normal screen is back.
@@ -64,6 +68,11 @@ will do.
 First flown outdoors on 2026-12-04: a ring of five 8 m gates at 170 ft with timed laps, DJI's HUD and the
 AR both in the DVR recording, and live view on the handheld's second screen at about 7 fps. Still open:
 10 Hz attitude for fast turns, an exact lens model and lower lag (see `g3ar/README.md`).
+
+## Free and paid
+
+This repo stays free and MIT-licensed. A ready-built version with newer features, and paid add-ons, are
+sold separately.
 
 ## License
 

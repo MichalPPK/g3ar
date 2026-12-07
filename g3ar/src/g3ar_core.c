@@ -10,7 +10,7 @@
  * metre-scale jitter. The velocity axes (vgx/vgy = north/east) are checked against the GPS track while
  * moving; if they disagree, raw GPS is used.
  * Everything is drawn delay seconds in the past, interpolated between the 10 Hz samples.
- * Camera: equidistant fisheye r = f * theta (814 px/rad held through Rob's pinning test).
+ * Camera: equidistant fisheye r = f * theta (814 px/rad held through a pinning test).
  *
  * Course: 4 m square gates in the course file (lat lon rad, height, heading deg); best lap and its
  * ghost path in <course>.best (metres from gate 1, no coordinates). Any change to the gates drops both.
@@ -73,7 +73,7 @@ static fsample g_fs[NS];
 static int g_qn, g_qhead, g_fn, g_fhead;
 static int g_have_origin, g_bench, g_posfilter = 1;
 static int g_btn_down, g_btn_drop;
-static double g_btn_t, g_btn_tap; /* press start; time of the last short tap (-1: none) */
+static double g_btn_t, g_btn_last = -10; /* press start; time of the last button drop */
 static double g_lat0, g_lon0, g_coslat0 = 1;
 static int g_have_off, g_been_air;
 static float g_yaw_off;
@@ -173,12 +173,10 @@ void core_gimbal(double t, const float q[4]) {
 
 void core_button(double t, int down) {
     if (down && !g_btn_down) g_btn_t = t;
-    /* a drop needs a DOUBLE tap (two short presses within 0.8 s): the record button sets the same bit,
-       and a single record press dropped a stray gate on 2026-12-04 */
-    if (!down && g_btn_down && t - g_btn_t < 0.8) {
-        if (g_btn_tap > 0 && t - g_btn_tap < 0.8) g_btn_drop = 1, g_btn_tap = -1;
-        else g_btn_tap = t;
-    }
+    /* one short press of start/stop drops a gate where the drone is. Never a double tap: in Manual mode
+       a double press of start/stop is DJI's motor start/stop, so g3ar must not train that habit. A press
+       within 1.5 s of the last drop is ignored, so a quick double press drops one gate, not two. */
+    if (!down && g_btn_down && t - g_btn_t < 0.8 && t - g_btn_last > 1.5) g_btn_drop = 1, g_btn_last = t;
     if (down != g_btn_down && g_rec) fprintf(g_rec, "B %.3f %d\n", t - g_rec_t0, down);
     g_btn_down = down;
 }

@@ -20,7 +20,7 @@ beep() { test_buzzer -c 2500 30 $1 >/dev/null 2>&1; }
 # running stock copy), DJI's SELinux domain (dji_services), stdio on /dev/null, its own session, and
 # oom_score_adj -1000 so the low-memory killer leaves it alone (G3AR_HOOKMODE=old: the adb shell's way).
 # OPEN: with the drone linked, a restarted dji_glasses sometimes clears DJI's HUD (plane 5 goes empty
-# ~10 s in and stays empty until stock is back). Seen once in each mode on 2026-12-04 (Rob's flight;
+# ~10 s in and stays empty until stock is back). Seen once in each mode on 2026-12-04 (a real flight;
 # tools/hud_ab.sh 15:29), not in the other runs, and never without a restart. Both had dji_arhome
 # stopped AFTER the restart; with it stopped first (now the default), 5 of 5 linked runs kept the HUD.
 # tools/hud_check.sh measures the HUD from the PC.
@@ -52,7 +52,7 @@ hook_off() { # kill our copy (if any), then let init start stock (a no-op if ini
   for p in g3view g3st3d g3ar; do
     if [ -n "$(pidof $p)" ]; then echo "refusing: $p is running (another display program)"; exit 1; fi
   done
-  # Countdown for Rob: 9 short beeps, then a high long 10th; the test starts right after it.
+  # Countdown for the pilot: 9 short beeps, then a high long 10th; the test starts right after it.
   i=1; while [ $i -le 9 ]; do beep 150; sleep 0.4; i=$((i+1)); done
   beep 700
   # dji_arhome goes first (G3AR_ORDER=late: after the restart), so the new dji_glasses never links to it

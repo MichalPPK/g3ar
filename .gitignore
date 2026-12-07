@@ -11,3 +11,8 @@
 /g3ar/flights/
 /g3ar/recordings/
 __pycache__/
+# private overlays and local data never go public
+/g3ar/private/
+/g3arapp/private/
+/g3ar/data/
+*.g3r

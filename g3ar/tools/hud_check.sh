@@ -4,8 +4,8 @@
 #   prints: <label> hud_pixels=<n> png=<path>   n = white HUD pixels in the bottom strip; 0 = no HUD
 #   Plane 5 is DJI's whole UI layer: with no drone it also holds the wallpaper; BGRA, alpha 255 there.
 set -e
-A="${ADB:-/d/DJI Goggles 3/platform-tools/adb.exe}"
-S=987654321ABCDEF
+A="${ADB:-adb}"
+S="${G3_SERIAL:?set G3_SERIAL to the goggles adb serial (adb devices)}"
 L=${1:-hud}
 OUT="$(cd "$(dirname "$0")" && pwd)/out"; mkdir -p "$OUT"; OUT="$(cygpath -m "$OUT")"  # adb and python want D:/...
 export MSYS_NO_PATHCONV=1

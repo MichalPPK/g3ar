@@ -18,7 +18,7 @@
  *
  * Every run records its telemetry to flights/<date>-<time>.g3r (metres from the first fix, never
  * coordinates), so tools/g3ar_replay can play the flight back on the PC. A status file (status.txt,
- * twice a second) feeds the spotter map in G3Link on the Thor.
+ * twice a second) feeds the spotter map in the G3AR app.
  * Env: G3AR_BENCH=1 (indoors: made-up origin, bench_course.txt), G3AR_AUTODROP=<m>, G3AR_POSFILTER=0,
  * G3AR_BEEPS=0 (no pass beeps), G3AR_COURSE=<file>.
  * Safety: never touches display port 7 and never stops a DJI service.

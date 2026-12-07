@@ -27,7 +27,7 @@ import android.widget.TextView;
  * the Thor's second screen is left alone). "Start AR" roots the goggles if they are stock, sets SELinux
  * permissive (verified kernels only), pushes g3ar from this APK and starts it. Buttons talk to the
  * running g3ar; the map shows the course, the drone and the bugs from the goggles' status.txt.
- * No USB auto-launch filter on purpose: the goggles' attach stays with whatever app Rob opens.
+ * No USB auto-launch filter on purpose: the goggles' attach stays with whatever app the pilot opens.
  */
 public class MainActivity extends Activity {
     static final String TAG = "G3AR";
@@ -224,7 +224,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        alive = false; // the poller and live view let go of the goggles' adb, so Asymmetric's link can have it
+        alive = false; // the poller and live view let go of the goggles' adb, so another app can have it
         stopLive();
         if (presentation != null) { presentation.dismiss(); presentation = null; }
         super.onPause();

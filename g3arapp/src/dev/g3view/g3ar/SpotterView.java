@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Spotter map (copied from G3Link): a top-down view (north up) of g3ar's course, the drone and the centipede, drawn from
+ * Spotter map: a top-down view (north up) of g3ar's course, the drone and the centipede, drawn from
  * the goggles' /data/local/tmp/g3ar/status.txt (metres from the first GPS fix, never coordinates):
  *   T secs | D n e up hdg | G num n e up hdg isNext size | S n e up | L laps lapSecs best last bugsLeft
  */

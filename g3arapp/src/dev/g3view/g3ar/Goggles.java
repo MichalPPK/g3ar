@@ -15,8 +15,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Goggles setup from the Thor, the same steps as reroot-goggles.ps1 + a g3ar launch (taken from G3Link's
- * G3Setup): root (DUML 07/64), SELinux permissive (verified kernel table only), push g3ar from the APK,
+ * Goggles setup from the Android device, the same steps as a PC reroot script + a g3ar launch: root
+ * (DUML 07/64), SELinux permissive (verified kernel table only), push g3ar from the APK,
  * start g3ar.sh detached. Everything is runtime only: a goggles restart returns them to stock.
  */
 final class Goggles {
@@ -105,7 +105,7 @@ final class Goggles {
         return v.substring(2).toLowerCase();
     }
 
-    /** Same checks as reroot-goggles.ps1: known kernel, live enforcing word, both pointers; else no write. */
+    /** Same checks as the PC reroot script: known kernel, live enforcing word, both pointers; else no write. */
     static boolean selinuxPermissive(AdbUsb adb, Log log) throws IOException {
         if ("0".equals(adb.shell("cat /sys/fs/selinux/enforce", 5000).trim())) { log.log("SELinux already permissive"); return true; }
         String kernel = adb.shell("uname -r", 5000).trim();
@@ -171,7 +171,7 @@ final class Goggles {
         }
     }
 
-    /** Another display program (Asymmetric's g3view / g3st3d, or g3ar itself) running, or "" if none. */
+    /** Another display program (another app's renderer, or g3ar itself) running, or "" if none. */
     static String displayOwner(AdbUsb adb) throws IOException {
         return adb.shell("for p in g3view g3st3d g3ar; do [ -n \"$(pidof $p)\" ] && echo $p; done", 5000).trim();
     }

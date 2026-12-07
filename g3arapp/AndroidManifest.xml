@@ -7,7 +7,7 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
 
-    <!-- No USB_DEVICE_ATTACHED filter: the goggles' attach must not pull this app over Asymmetric. -->
+    <!-- No USB_DEVICE_ATTACHED filter: the goggles' attach must not pull this app over another app using them. -->
     <application android:label="G3AR" android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity android:name=".MainActivity"

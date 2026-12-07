@@ -117,8 +117,10 @@ cleared DJI's HUD about 10 s in. `tools/hud_check.sh` counts HUD pixels on plane
   metres above take-off). Size defaults to 4 m. The file survives restarts.
 - **Drop:** a gate goes at the given distance ahead of the camera, level, at the drone's height (at least
   2 m). It is refused with no GPS, with the camera straight up or down, or with the gate top above 61 m.
-- **RC drop:** two short presses of start/stop within 0.8 s drop a gate where the drone is. Single presses
-  are ignored because the record button sets the same bit.
+- **RC drop:** one short press (under 0.8 s) of start/stop drops a gate where the drone is. The record
+  button sets the same bit, so a record press drops a gate too (clear a stray one from the app). A press
+  within 1.5 s of a drop is ignored. **Never double-press start/stop in flight:** in Manual mode that is
+  DJI's motor start/stop.
 - **Passes and laps:** a pass means crossing a gate's plane inside the square plus 1.5 m, in order. Gate 1
   starts the lap, and going back through gate 1 after the others ends it. Each gate chirps; a lap ends with
   two chirps, a best lap with three. The best lap and its path go to `course.txt.best`.
