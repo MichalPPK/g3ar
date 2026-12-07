@@ -1,0 +1,197 @@
+# Build everything in this repo on Linux:
+#   goggles  g3ar, g3ar_probe, g3arhook.so, g3cap, g3ar.sh  (NDK, arm64, API 28)
+#   replay   g3ar_replay on the host, run on a synthetic flight (tools/synth_flight.py)
+#   apk      the G3AR app with the goggles side bundled as assets (no Gradle, like g3arapp/build.ps1)
+#
+# DJI's libduml_hal.so / libduml_fb.so are not in this repo and never come near CI. g3ar and g3ar_probe
+# link against link-only stubs (g3ar/tools/hal_stubs.c) with the same sonames, so on the goggles they
+# load DJI's real libraries from /system/lib64, exactly as a local build does.
+#
+# The APK is signed with a throwaway debug key unless the repo has the secrets G3AR_KEYSTORE_B64
+# (base64 of a keystore), G3AR_KEYSTORE_PASS and G3AR_KEY_ALIAS. An APK with a different key than the
+# one already installed needs `adb uninstall dev.g3view.g3ar` first.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JPEG_VERSION: 3.1.1
+  API: 28
+
+jobs:
+  goggles:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the NDK
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          test -d "$ndk" || { echo "no NDK on this runner"; exit 1; }
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "NDK=$ndk" >> "$GITHUB_ENV"
+          echo "CC=$bin/aarch64-linux-android${API}-clang" >> "$GITHUB_ENV"
+          echo "READELF=$bin/llvm-readelf" >> "$GITHUB_ENV"
+          echo "NDK_VERSION=$(basename "$ndk")" >> "$GITHUB_ENV"
+          echo "NDK: $ndk"
+
+      - name: Cache libjpeg-turbo
+        id: jpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: deps/jpeg
+          key: jpeg-${{ env.JPEG_VERSION }}-arm64-api${{ env.API }}-ndk-${{ env.NDK_VERSION }}
+
+      - name: Build libjpeg-turbo (static, arm64)
+        if: steps.jpeg-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$JPEG_VERSION" https://github.com/libjpeg-turbo/libjpeg-turbo.git deps/src/libjpeg-turbo
+          cmake -S deps/src/libjpeg-turbo -B deps/src/build-jpeg \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-$API -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=OFF -DENABLE_STATIC=ON \
+            -DWITH_TURBOJPEG=ON -DREQUIRE_SIMD=OFF -DCMAKE_INSTALL_PREFIX="$PWD/deps/jpeg"
+          cmake --build deps/src/build-jpeg --target install -j "$(nproc)"
+
+      - name: Build link-only stubs for DJI's libs
+        run: |
+          mkdir -p deps/g3libs
+          "$CC" -O2 -Wall -shared -fPIC -DSTUB_HAL -Wl,-soname,libduml_hal.so -o deps/g3libs/libduml_hal.so g3ar/tools/hal_stubs.c
+          "$CC" -O2 -Wall -shared -fPIC -DSTUB_FB  -Wl,-soname,libduml_fb.so  -o deps/g3libs/libduml_fb.so  g3ar/tools/hal_stubs.c
+
+      - name: Build the goggles side
+        working-directory: g3ar
+        run: |
+          set -x
+          mkdir -p out
+          libs=../deps/g3libs
+          "$CC" -O2 -Wall -std=c11 -D_GNU_SOURCE -o out/g3ar_probe src/g3ar_probe.c \
+            $libs/libduml_hal.so $libs/libduml_fb.so -lm -Wl,--allow-shlib-undefined
+          "$CC" -O2 -Wall -std=c11 -D_GNU_SOURCE -o out/g3ar src/g3ar.c src/g3ar_core.c \
+            $libs/libduml_hal.so $libs/libduml_fb.so -lm -Wl,--allow-shlib-undefined
+          "$CC" -O2 -Wall -std=c11 -D_GNU_SOURCE -shared -fPIC -o out/g3arhook.so src/g3arhook.c -ldl
+          "$CC" -O2 -s -Wall -std=c11 -D_GNU_SOURCE -I../deps/jpeg/include -o out/g3cap src/g3cap.c \
+            ../deps/jpeg/lib/libturbojpeg.a
+          tr -d '\r' < src/g3ar.sh > out/g3ar.sh
+          chmod +x out/g3ar out/g3ar_probe out/g3cap out/g3ar.sh
+
+      - name: Check the binaries load DJI's libs by name
+        working-directory: g3ar/out
+        run: |
+          for b in g3ar g3ar_probe; do
+            needed=$("$READELF" -d "$b" | grep NEEDED)
+            echo "$b:"; echo "$needed"
+            echo "$needed" | grep -q '\[libduml_hal.so\]' && echo "$needed" | grep -q '\[libduml_fb.so\]' \
+              || { echo "::error::$b does not need libduml_hal.so/libduml_fb.so by plain name"; exit 1; }
+            ! "$READELF" -d "$b" | grep -qE 'RPATH|RUNPATH' || { echo "::error::$b has an rpath"; exit 1; }
+          done
+          file *
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g3ar-goggles
+          path: |
+            g3ar/out/g3ar
+            g3ar/out/g3ar_probe
+            g3ar/out/g3arhook.so
+            g3ar/out/g3cap
+            g3ar/out/g3ar.sh
+          if-no-files-found: error
+
+  replay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build g3ar_replay
+        run: |
+          mkdir -p g3ar/tools/out
+          cc -O2 -Wall -std=c11 -D_GNU_SOURCE -o g3ar/tools/out/g3ar_replay \
+            g3ar/tools/g3ar_replay.c g3ar/src/g3ar_core.c -lm
+      - name: Replay a synthetic flight
+        working-directory: g3ar/tools/out
+        run: |
+          python3 ../synth_flight.py synth.g3r
+          ./g3ar_replay synth.g3r --out . | tee replay.log
+          grep -q '^replay: .* frames' replay.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g3ar-replay-linux
+          path: |
+            g3ar/tools/out/g3ar_replay
+            g3ar/tools/out/replay.log
+
+  apk:
+    needs: goggles
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK pieces
+        run: |
+          sdkm="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -f "$ANDROID_HOME/platforms/android-34/android.jar" || yes | "$sdkm" "platforms;android-34" > /dev/null
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "BT=$bt" >> "$GITHUB_ENV"
+          echo "JAR=$ANDROID_HOME/platforms/android-34/android.jar" >> "$GITHUB_ENV"
+          echo "build-tools: $bt"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: g3ar-goggles
+          path: g3arapp/assets
+
+      - name: Build the APK
+        working-directory: g3arapp
+        env:
+          KS_B64: ${{ secrets.G3AR_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.G3AR_KEYSTORE_PASS }}
+          KS_ALIAS: ${{ secrets.G3AR_KEY_ALIAS }}
+        run: |
+          set -e
+          rm -f assets/g3ar_probe   # the app bundles g3ar, g3ar.sh, g3arhook.so and g3cap only
+          ls -l assets
+          o=out
+          mkdir -p $o/gen $o/classes $o/dex
+          "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --java $o/gen -o $o/base.apk \
+            --min-sdk-version 26 --target-sdk-version 33 -A assets
+          find src $o/gen -name '*.java' > $o/sources.txt
+          javac -encoding UTF-8 -source 11 -target 11 -classpath "$JAR" -d $o/classes @$o/sources.txt
+          find $o/classes -name '*.class' > $o/classes.txt
+          "$BT/d8" --release --min-api 26 --lib "$JAR" --output $o/dex $(cat $o/classes.txt)
+          (cd $o/dex && zip -q ../base.apk classes.dex)
+          "$BT/zipalign" -f -p 4 $o/base.apk $o/aligned.apk
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > $o/release.keystore
+            ks=$o/release.keystore; pass="$KS_PASS"; alias="$KS_ALIAS"
+          else
+            echo "::notice::No signing secrets: signing with a throwaway debug key"
+            ks=$o/debug.keystore; pass=android; alias=g3ar
+            keytool -genkeypair -keystore $ks -storepass $pass -keypass $pass -alias $alias \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=g3ar debug"
+          fi
+          "$BT/apksigner" sign --ks $ks --ks-key-alias "$alias" --ks-pass "pass:$pass" --key-pass "pass:$pass" \
+            --out $o/g3ar.apk $o/aligned.apk
+          rm -f $ks
+          "$BT/apksigner" verify --print-certs $o/g3ar.apk
+          unzip -l $o/g3ar.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g3ar-apk
+          path: g3arapp/out/g3ar.apk
+          if-no-files-found: error

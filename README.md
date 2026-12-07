@@ -63,6 +63,16 @@ own goggles, which needs root adb once. The app's root step is a single DUML com
 `g3arapp/src/dev/g3view/g3ar/Goggles.java`), so any tool that can send it, or any root you already have,
 will do.
 
+### CI build (GitHub Actions)
+
+`.github/workflows/build.yml` builds the goggles side, the PC replay tool (run on a synthetic flight) and the
+APK on Linux for every push and pull request, and uploads them as artifacts. DJI's libraries are not used
+there: `g3ar` and `g3ar_probe` link against link-only stubs (`g3ar/tools/hal_stubs.c`) with the same names,
+so on the goggles they still load DJI's real libraries from `/system/lib64`. The APK is signed with a
+throwaway debug key unless the repo has the secrets `G3AR_KEYSTORE_B64`, `G3AR_KEYSTORE_PASS` and
+`G3AR_KEY_ALIAS`; an APK signed with a different key than the installed one needs
+`adb uninstall dev.g3view.g3ar` first.
+
 ## Status
 
 First flown outdoors on 2026-12-04: a ring of five 8 m gates at 170 ft with timed laps, DJI's HUD and the
